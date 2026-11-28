@@ -45,14 +45,14 @@ class EventStandings {
 		var matches = new HashMap<UUID, List<EventViews.Match>>();
 		jdbc.sql("""
 				SELECT m.* FROM event_matches m JOIN event_games g ON g.id = m.game_id WHERE g.event_id = :event
-				ORDER BY m.pool NULLS LAST, m.third_place, m.round, m.slot
+				ORDER BY m.pool NULLS LAST, m.bracket, m.third_place, m.round, m.slot
 				""").param("event", eventId).query((rs, n) -> {
 				var id = (UUID) rs.getObject("id");
 				matches.computeIfAbsent((UUID) rs.getObject("game_id"), k -> new ArrayList<>()).add(new EventViews.Match(id, rs.getInt("round"),
 						rs.getInt("slot"), rs.getBoolean("third_place"), (UUID) rs.getObject("home_entry_id"), (UUID) rs.getObject("away_entry_id"),
 						integer(rs, "home_score"), integer(rs, "away_score"), sets.getOrDefault(id, List.of()), (UUID) rs.getObject("winner_entry_id"),
 						rs.getString("decided_by"), integer(rs, "home_penalties"), integer(rs, "away_penalties"), instant(rs, "starts_at"),
-						rs.getString("location"), instant(rs, "recorded_at"), integer(rs, "pool")));
+						rs.getString("location"), instant(rs, "recorded_at"), integer(rs, "pool"), rs.getString("bracket")));
 				return null;
 			}).list();
 		var lanes = new HashMap<UUID, List<EventViews.Lane>>();
@@ -85,7 +85,18 @@ class EventStandings {
 		var table = "league".equals(game.format()) ? table(game, null, matches) : null;
 		var pools = "pools".equals(game.format()) ? pools(game, matches) : null;
 		var places = "finished".equals(game.status()) ? places(game, matches, heats, table) : List.<UUID>of();
-		return game.withPlay(matches, heats, table, pools, places);
+		var plateWinner = plateWinner(matches);
+		return game.withPlay(matches, heats, table, pools, places, plateWinner);
+	}
+
+	private static UUID plateWinner(List<EventViews.Match> matches) {
+		var plate = matches.stream().filter(m -> m.pool() == null && "plate".equals(m.bracket())).toList();
+		if (plate.isEmpty()) {
+			return null;
+		}
+		var rounds = rounds(plate);
+		return plate.stream().filter(m -> !m.thirdPlace() && m.round() == rounds && m.slot() == 0).findFirst()
+			.map(EventViews.Match::winnerEntryId).orElse(null);
 	}
 
 	/** Each pool's table, from its own matches; none before the draw. */
@@ -116,8 +127,8 @@ class EventStandings {
 				return table == null ? List.of() : table.stream().map(EventViews.LeagueRow::entryId).toList();
 			}
 			case "knockout", "pools" -> {
-				// A game in pools is decided by its knockout: the matches with no pool.
-				var knockout = matches.stream().filter(m -> m.pool() == null).toList();
+				// A game in pools is decided by its main knockout: the matches with no pool and bracket = 'main'.
+				var knockout = matches.stream().filter(m -> m.pool() == null && !"plate".equals(m.bracket())).toList();
 				var rounds = rounds(knockout);
 				var places = new ArrayList<UUID>();
 				knockout.stream().filter(m -> !m.thirdPlace() && m.round() == rounds && m.slot() == 0).findFirst()

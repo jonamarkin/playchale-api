@@ -98,17 +98,30 @@ public class EventService {
 	public record GroupInput(String name, String colour) {
 	}
 
-	/** An event's details. Groups are only read when it's created; after that they have their own calls. */
+	private static final java.util.Set<String> SHIRT_SIZES = java.util.Set.of("XS", "S", "M", "L", "XL", "2XL", "3XL", "YOUTH_S", "YOUTH_M", "YOUTH_L");
+
 	/**
 	 * An event's details. {@code entryFee}: what each person pays the organisers, in the event's money,
 	 * minor units; {@code groupFee}: what each group (a company, say) pays. Either left out stays as it
-	 * was, and 0 takes it off.
+	 * was, and 0 takes it off. {@code games} and {@code publishPublicPage} are only read when creating.
 	 */
 	public record EventInput(String name, LocalDate startsOn, LocalDate endsOn, String timezone, String country, VenueInput venue,
-			List<GroupInput> groups, List<Integer> placingPoints, Boolean registrationOpen, Long entryFee, Long groupFee) {
+			List<GroupInput> groups, List<Integer> placingPoints, Boolean registrationOpen, Long entryFee, Long groupFee,
+			List<GameSettings.Asked> games, Boolean publishPublicPage, Boolean hideStandings, Boolean maskPublicNames, String streamUrl) {
+
+		public EventInput(String name, LocalDate startsOn, LocalDate endsOn, String timezone, String country, VenueInput venue,
+				List<GroupInput> groups, List<Integer> placingPoints, Boolean registrationOpen, Long entryFee, Long groupFee) {
+			this(name, startsOn, endsOn, timezone, country, venue, groups, placingPoints, registrationOpen, entryFee, groupFee, null, null, null, null, null);
+		}
+
 	}
 
-	public record PersonInput(String name, UUID groupId) {
+	public record PersonInput(String name, UUID groupId, String shirtSize, String mealNote, String jerseyNumber) {
+
+		public PersonInput(String name, UUID groupId) {
+			this(name, groupId, null, null, null);
+		}
+
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -145,14 +158,20 @@ public class EventService {
 		}
 		var id = UUID.randomUUID();
 		var now = now();
+		var slug = Boolean.TRUE.equals(input.publishPublicPage()) ? makeSlug(details.name()) : null;
 		jdbc.sql("""
 				INSERT INTO events (id, organisation_id, name, starts_on, ends_on, timezone, country, venue_name, venue_area, map_url,
-				                    latitude, longitude, place_id, pin_source, pinned_at, entry_fee, group_fee,
+				                    latitude, longitude, place_id, pin_source, pinned_at, entry_fee, group_fee, public_slug,
+				                    hide_standings, mask_public_names, stream_url,
 				                    status, registration_open, join_code, board_token, placing_points, created_by, created_at, updated_at)
 				VALUES (:id, :organisation, :name, :startsOn, :endsOn, :timezone, :country, :venueName, :venueArea, :mapUrl,
-				        :lat, :lng, :placeId, :pinSource, :pinnedAt, :fee, :groupFee,
+				        :lat, :lng, :placeId, :pinSource, :pinnedAt, :fee, :groupFee, :slug,
+				        :hideStandings, :maskNames, :streamUrl,
 				        'open', :registration, :code, :board, :points, :user, :now, :now)
-				""").params(pinParams(details.pin())).param("groupFee", groupFee(input.groupFee(), null)).param("id", id)
+				""").params(pinParams(details.pin())).param("groupFee", groupFee(input.groupFee(), null)).param("slug", slug)
+			.param("hideStandings", Boolean.TRUE.equals(input.hideStandings())).param("maskNames", Boolean.TRUE.equals(input.maskPublicNames()))
+			.param("streamUrl", GameSettings.streamUrl(input.streamUrl()))
+			.param("id", id)
 			.param("organisation", organisationId).param("name", details.name())
 			.param("startsOn", details.startsOn()).param("endsOn", details.endsOn()).param("timezone", details.timezone())
 			.param("country", details.country()).param("venueName", details.venueName()).param("venueArea", details.venueArea())
@@ -167,8 +186,30 @@ public class EventService {
 			}
 			insertGroup(id, name, colour(group.colour(), seen.size() - 1), seen.size() - 1);
 		}
+		var starterGames = input.games() == null ? List.<GameSettings.Asked>of() : input.games();
+		if (starterGames.size() > 30) {
+			throw BusinessException.invalid("Start with up to 30 starter games; you can add more afterwards.");
+		}
+		for (int i = 0; i < starterGames.size(); i++) {
+			var game = GameSettings.of(starterGames.get(i));
+			jdbc.sql("""
+					INSERT INTO event_games (id, event_id, discipline, name, category, entry_kind, team_size, format, scoring, best_of,
+					                         draws_allowed, third_place, plate, heat_size, advance_per_heat, pool_size, advance_per_pool, location,
+					                         starts_at, status, position, created_at, updated_at)
+					VALUES (:id, :event, :discipline, :name, :category, :entryKind, :teamSize, :format, :scoring, :bestOf,
+					        :draws, :thirdPlace, :plate, :heatSize, :advance, :poolSize, :advancePerPool, :location, :startsAt, 'open', :position,
+					        :now, :now)
+					""").param("id", UUID.randomUUID()).param("event", id).param("discipline", game.discipline()).param("name", game.name())
+				.param("category", game.category()).param("entryKind", game.entryKind()).param("teamSize", game.teamSize())
+				.param("format", game.format()).param("scoring", game.scoring()).param("bestOf", game.bestOf())
+				.param("draws", game.drawsAllowed()).param("thirdPlace", game.thirdPlace()).param("plate", game.plate()).param("heatSize", game.heatSize())
+				.param("advance", game.advancePerHeat()).param("poolSize", game.poolSize()).param("advancePerPool", game.advancePerPool())
+				.param("location", game.location())
+				.param("startsAt", game.startsAt() == null ? null : game.startsAt().atOffset(ZoneOffset.UTC))
+				.param("position", i).param("now", now).update();
+		}
 		// After commit: a first event's workspace is made in this same transaction (createWithWorkspace).
-		happened.recordAfterCommit("event.created", "event", id, userId, organisationId, null, Map.of("groups", groups.size()));
+		happened.recordAfterCommit("event.created", "event", id, userId, organisationId, null, Map.of("groups", groups.size(), "games", starterGames.size()));
 		return reader.detail(id, userId);
 	}
 
@@ -227,9 +268,11 @@ public class EventService {
 		jdbc.sql("""
 				INSERT INTO events (id, organisation_id, name, starts_on, ends_on, timezone, country, venue_name, venue_area, map_url,
 				                    latitude, longitude, place_id, pin_source, pinned_at, entry_fee, group_fee,
+				                    hide_standings, mask_public_names,
 				                    status, registration_open, join_code, board_token, placing_points, created_by, created_at, updated_at)
 				SELECT :id, organisation_id, :name, :startsOn, :endsOn, timezone, country, venue_name, venue_area, map_url,
 				       latitude, longitude, place_id, pin_source, pinned_at, entry_fee, group_fee,
+				       hide_standings, mask_public_names,
 				       'open', true, :code, :board, placing_points, :user, :now, :now
 				FROM events WHERE id = :source
 				""").param("id", id).param("name", name).param("startsOn", input.startsOn()).param("endsOn", endsOn).param("code", code(9))
@@ -304,10 +347,16 @@ public class EventService {
 				UPDATE events SET name = :name, starts_on = :startsOn, ends_on = :endsOn, timezone = :timezone, country = :country,
 				       venue_name = :venueName, venue_area = :venueArea, map_url = :mapUrl, registration_open = :registration,
 				       latitude = :lat, longitude = :lng, place_id = :placeId, pin_source = :pinSource, pinned_at = :pinnedAt,
-				       placing_points = :points, entry_fee = :fee, group_fee = :groupFee, updated_at = :now
+				       placing_points = :points, entry_fee = :fee, group_fee = :groupFee,
+				       hide_standings = coalesce(:hideStandings, hide_standings), mask_public_names = coalesce(:maskNames, mask_public_names),
+				       stream_url = :streamUrl,
+				       updated_at = :now
 				WHERE id = :id
 				""").params(pinParams(details.pin())).param("fee", fee(input.entryFee(), fee))
-			.param("groupFee", groupFee(input.groupFee(), groupFeeOf(eventId))).param("name", details.name()).param("startsOn", details.startsOn()).param("endsOn", details.endsOn())
+			.param("groupFee", groupFee(input.groupFee(), groupFeeOf(eventId)))
+			.param("hideStandings", input.hideStandings()).param("maskNames", input.maskPublicNames())
+			.param("streamUrl", GameSettings.streamUrl(input.streamUrl()))
+			.param("name", details.name()).param("startsOn", details.startsOn()).param("endsOn", details.endsOn())
 			.param("timezone", details.timezone()).param("country", details.country()).param("venueName", details.venueName())
 			.param("venueArea", details.venueArea()).param("mapUrl", details.mapUrl()).param("registration", details.registrationOpen())
 			.param("points", details.points()).param("now", now()).param("id", eventId).update();
@@ -340,13 +389,7 @@ public class EventService {
 		if (on == (current != null)) {
 			return reader.detail(eventId, userId);
 		}
-		String slug = null;
-		if (on) {
-			var base = java.text.Normalizer.normalize(event.name(), java.text.Normalizer.Form.NFKD).replaceAll("\\p{M}", "")
-				.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "");
-			base = base.length() > 50 ? base.substring(0, 50).replaceAll("-$", "") : base;
-			slug = (base.isEmpty() ? "event" : base) + "-" + code(4).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "x");
-		}
+		String slug = on ? makeSlug(event.name()) : null;
 		jdbc.sql("UPDATE events SET public_slug = :slug, updated_at = :now WHERE id = :id").param("slug", slug).param("now", now())
 			.param("id", eventId).update();
 		happened.record(on ? "event.public-page-on" : "event.public-page-off", "event", eventId, userId, event.organisationId(), null,
@@ -356,6 +399,27 @@ public class EventService {
 
 	public EventViews.Detail publicView(String slug) {
 		return reader.publicView(slug);
+	}
+
+	/** Opts an event into or out of the public directory (/public/events). Requires public page on. */
+	@Transactional
+	public EventViews.Detail setDirectory(UUID eventId, boolean listed, UUID userId) {
+		var event = access.requireAdmin(eventId, userId);
+		if (listed) {
+			var slug = jdbc.sql("SELECT public_slug FROM events WHERE id = :id").param("id", eventId).query(String.class).list().stream()
+				.filter(java.util.Objects::nonNull).findFirst().orElse(null);
+			if (slug == null) {
+				throw BusinessException.conflict("Turn on the public spectator page before listing in the directory.");
+			}
+		}
+		jdbc.sql("UPDATE events SET listed_in_directory = :listed, updated_at = :now WHERE id = :id")
+			.param("listed", listed).param("now", now()).param("id", eventId).update();
+		happened.record(listed ? "event.directory-on" : "event.directory-off", "event", eventId, userId, event.organisationId(), null, Map.of());
+		return reader.detail(eventId, userId);
+	}
+
+	public List<EventViews.DirectoryEntry> directory(String area, String discipline, String when, Boolean registrationOpen, String query) {
+		return reader.directory(area, discipline, when, registrationOpen, query);
 	}
 
 	/** A new join link. The old one stops working at once. */
@@ -472,10 +536,12 @@ public class EventService {
 				throw BusinessException.invalid("That group isn’t in this event any more.");
 			}
 			jdbc.sql("""
-					INSERT INTO event_people (id, event_id, display_name, group_id, source, added_by, created_at, updated_at)
-					VALUES (:id, :event, :name, :group, :source, :user, :now, :now)
+					INSERT INTO event_people (id, event_id, display_name, group_id, source, added_by, shirt_size, meal_note, jersey_number, created_at, updated_at)
+					VALUES (:id, :event, :name, :group, :source, :user, :shirt, :meal, :jersey, :now, :now)
 					""").param("id", UUID.randomUUID()).param("event", eventId).param("name", name).param("group", person.groupId())
-				.param("source", asAdmin ? "admin" : "rep").param("user", userId).param("now", now).update();
+				.param("source", asAdmin ? "admin" : "rep").param("user", userId)
+				.param("shirt", shirtSize(person.shirtSize())).param("meal", mealNote(person.mealNote())).param("jersey", jerseyNumber(person.jerseyNumber()))
+				.param("now", now).update();
 		}
 		happened.record("event.people-added", "event", eventId, userId, event.organisationId(), null, Map.of("count", people.size()));
 		return reader.detail(eventId, userId);
@@ -494,9 +560,11 @@ public class EventService {
 			throw BusinessException.invalid("That group isn’t in this event any more.");
 		}
 		var changed = jdbc.sql("""
-				UPDATE event_people SET display_name = :name, group_id = :group, updated_at = :now WHERE id = :id AND event_id = :event
-				""").param("name", name).param("group", input.groupId()).param("now", now()).param("id", personId)
-			.param("event", eventId).update();
+				UPDATE event_people SET display_name = :name, group_id = :group, shirt_size = :shirt, meal_note = :meal, jersey_number = :jersey,
+				       updated_at = :now WHERE id = :id AND event_id = :event
+				""").param("name", name).param("group", input.groupId())
+			.param("shirt", shirtSize(input.shirtSize())).param("meal", mealNote(input.mealNote())).param("jersey", jerseyNumber(input.jerseyNumber()))
+			.param("now", now()).param("id", personId).param("event", eventId).update();
 		if (changed == 0) {
 			throw BusinessException.notFound("That person isn’t in this event any more.");
 		}
@@ -637,10 +705,100 @@ public class EventService {
 	private record RepGroup(UUID eventId, UUID groupId) {
 	}
 
-	private RepGroup byRepCode(String code) {
-		return jdbc.sql("SELECT event_id, id FROM event_groups WHERE rep_code = :code").param("code", code == null ? "" : code.strip())
+	RepGroup byRepCode(String code) {
+		return jdbc.sql("SELECT event_id, id FROM event_groups WHERE rep_code = :code AND rep_link_enabled = true")
+			.param("code", code == null ? "" : code.strip())
 			.query((rs, n) -> new RepGroup((UUID) rs.getObject(1), (UUID) rs.getObject(2))).optional()
 			.orElseThrow(() -> BusinessException.notFound("That rep link doesn’t work any more. Ask the organisers for a new one."));
+	}
+
+	/** Accountless MyTeam workspace unlocked by a group's revocable rep link. */
+	@Transactional(readOnly = true)
+	public EventViews.RepWorkspace repWorkspace(String code) {
+		var link = byRepCode(code);
+		return reader.repWorkspace(link.eventId(), link.groupId());
+	}
+
+	/** Accountless rep adds people to their own group while sign-ups are open. */
+	@Transactional
+	public EventViews.RepWorkspace repAddPeople(String code, List<PersonInput> people) {
+		var link = byRepCode(code);
+		var event = access.event(link.eventId());
+		EventAccess.requireSignUps(event);
+		if (people == null || people.isEmpty()) {
+			throw BusinessException.invalid("Add at least one name.");
+		}
+		if (people.size() > 500) {
+			throw BusinessException.invalid("Add up to 500 names at a time.");
+		}
+		var count = jdbc.sql("SELECT count(*) FROM event_people WHERE event_id = :event").param("event", link.eventId())
+			.query(Integer.class).single();
+		if (count + people.size() > MAX_PEOPLE) {
+			throw BusinessException.invalid("An event can have up to %d people.".formatted(MAX_PEOPLE));
+		}
+		var now = now();
+		for (var person : people) {
+			var name = personName(person.name());
+			jdbc.sql("""
+					INSERT INTO event_people (id, event_id, display_name, group_id, source, shirt_size, meal_note, jersey_number, created_at, updated_at)
+					VALUES (:id, :event, :name, :group, 'rep', :shirt, :meal, :jersey, :now, :now)
+					""").param("id", UUID.randomUUID()).param("event", link.eventId()).param("name", name).param("group", link.groupId())
+				.param("shirt", shirtSize(person.shirtSize())).param("meal", mealNote(person.mealNote())).param("jersey", jerseyNumber(person.jerseyNumber()))
+				.param("now", now).update();
+		}
+		happened.record("event.people-added", "event", link.eventId(), null, event.organisationId(), null,
+				Map.of("count", people.size(), "via", "rep-link"));
+		return reader.repWorkspace(link.eventId(), link.groupId());
+	}
+
+	/** Accountless rep updates a person in their own group while sign-ups are open. */
+	@Transactional
+	public EventViews.RepWorkspace repUpdatePerson(String code, UUID personId, PersonInput input) {
+		var link = byRepCode(code);
+		var event = access.event(link.eventId());
+		EventAccess.requireSignUps(event);
+		var currentGroup = groupOf(link.eventId(), personId);
+		if (!link.groupId().equals(currentGroup)) {
+			throw BusinessException.conflict("You can only change your own group’s people and entries.");
+		}
+		var name = personName(input.name());
+		var changed = jdbc.sql("""
+				UPDATE event_people SET display_name = :name, shirt_size = :shirt, meal_note = :meal, jersey_number = :jersey, updated_at = :now
+				WHERE id = :id AND event_id = :event AND group_id = :group
+				""").param("name", name).param("shirt", shirtSize(input.shirtSize())).param("meal", mealNote(input.mealNote()))
+			.param("jersey", jerseyNumber(input.jerseyNumber())).param("now", now()).param("id", personId).param("event", link.eventId())
+			.param("group", link.groupId()).update();
+		if (changed == 0) {
+			throw BusinessException.notFound("That person isn’t in this event any more.");
+		}
+		moveSingles(personId, name, link.groupId());
+		return reader.repWorkspace(link.eventId(), link.groupId());
+	}
+
+	/** Accountless rep removes a person from their own group while sign-ups are open and before any draw. */
+	@Transactional
+	public EventViews.RepWorkspace repRemovePerson(String code, UUID personId) {
+		var link = byRepCode(code);
+		var event = access.event(link.eventId());
+		EventAccess.requireSignUps(event);
+		var currentGroup = groupOf(link.eventId(), personId);
+		if (!link.groupId().equals(currentGroup)) {
+			throw BusinessException.conflict("You can only change your own group’s people and entries.");
+		}
+		var drawn = jdbc.sql("""
+				SELECT g.name FROM event_entry_people ep JOIN event_games g ON g.id = ep.game_id
+				WHERE ep.person_id = :person AND g.status <> 'open' AND g.entry_kind = 'single' LIMIT 1
+				""").param("person", personId).query(String.class).optional();
+		if (drawn.isPresent()) {
+			throw BusinessException.conflict("They’re in the draw for %s, so they can’t be taken out of the event now.".formatted(drawn.get()));
+		}
+		jdbc.sql("""
+				DELETE FROM event_entries e USING event_entry_people ep, event_games g
+				WHERE ep.entry_id = e.id AND g.id = e.game_id AND ep.person_id = :person AND g.entry_kind = 'single'
+				""").param("person", personId).update();
+		jdbc.sql("DELETE FROM event_people WHERE id = :id AND event_id = :event AND group_id = :group")
+			.param("id", personId).param("event", link.eventId()).param("group", link.groupId()).update();
+		return reader.repWorkspace(link.eventId(), link.groupId());
 	}
 
 	/** What a rep link is for, before it's used. Open without signing in. */
@@ -1046,6 +1204,32 @@ public class EventService {
 			throw BusinessException.invalid("Give each person a name.");
 		}
 		return name;
+	}
+
+	static String shirtSize(String typed) {
+		if (typed == null || typed.isBlank()) {
+			return null;
+		}
+		var clean = typed.strip().toUpperCase(Locale.ROOT);
+		if (!SHIRT_SIZES.contains(clean)) {
+			throw BusinessException.invalid("Pick a standard shirt size (XS–3XL or YOUTH_S–YOUTH_L).");
+		}
+		return clean;
+	}
+
+	static String mealNote(String typed) {
+		return GameSettings.text(typed, 120);
+	}
+
+	static String jerseyNumber(String typed) {
+		return GameSettings.text(typed, 8);
+	}
+
+	private static String makeSlug(String name) {
+		var base = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFKD).replaceAll("\\p{M}", "")
+			.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "");
+		base = base.length() > 50 ? base.substring(0, 50).replaceAll("-$", "") : base;
+		return (base.isEmpty() ? "event" : base) + "-" + code(4).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "x");
 	}
 
 	/** A random code for a link, letters and digits only, so it survives being read out or retyped. */

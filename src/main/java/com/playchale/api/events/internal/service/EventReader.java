@@ -54,6 +54,43 @@ class EventReader {
 		return build(row, viewerId, role);
 	}
 
+	/** Full event view for internal notification dispatch when an accountless scorer acts. */
+	@Transactional(readOnly = true)
+	EventViews.Detail detailForSystem(UUID eventId) {
+		return build(access.event(eventId), null, "admin");
+	}
+
+	/** Single-game workspace for an accountless court scorer (after PIN verification). */
+	@Transactional(readOnly = true)
+	EventViews.ScorerWorkspace scorerWorkspace(UUID eventId, UUID gameId) {
+		var detail = build(access.event(eventId), null, null);
+		var game = detail.games().stream().filter(g -> g.id().equals(gameId)).findFirst()
+			.orElseThrow(() -> BusinessException.notFound("That game isn’t in this event any more."));
+		var info = detail.event();
+		return new EventViews.ScorerWorkspace(info.id(), info.name(), info.timezone(), detail.organisation(), info.status(),
+				detail.groups(), game.forPublic());
+	}
+
+	/** Accountless MyTeam workspace for a group's revocable rep link. */
+	@Transactional(readOnly = true)
+	EventViews.RepWorkspace repWorkspace(UUID eventId, UUID groupId) {
+		var detail = build(access.event(eventId), null, "admin");
+		var group = detail.groups().stream().filter(g -> g.id().equals(groupId)).findFirst()
+			.orElseThrow(() -> BusinessException.notFound("That group isn’t in this event any more."));
+		var groupPeople = detail.people().stream().filter(p -> groupId.equals(p.groupId())).map(EventViews.Person::withoutPhone).toList();
+		var groupGames = detail.games().stream().map(g -> {
+			var entries = g.entries().stream().filter(e -> groupId.equals(e.groupId())).toList();
+			var interested = g.interested().stream().filter(pid -> groupPeople.stream().anyMatch(p -> p.id().equals(pid))).toList();
+			return new EventViews.Game(g.id(), g.discipline(), g.name(), g.category(), g.entryKind(), g.teamSize(), g.format(), g.scoring(),
+					g.bestOf(), g.drawsAllowed(), g.thirdPlace(), g.heatSize(), g.advancePerHeat(), g.poolSize(), g.advancePerPool(),
+					g.location(), g.startsAt(), g.matchMinutes(), g.locations(), g.status(), g.position(), List.of(), entries, interested,
+					List.of(), List.of(), null, null, List.of(), null, g.plate(), null, g.streamUrl());
+		}).toList();
+		var info = detail.event();
+		return new EventViews.RepWorkspace(info.id(), info.name(), detail.organisation(), info.startsOn(), info.endsOn(), info.status(),
+				info.registrationOpen(), info.entryFee(), info.groupFee(), info.currency(), group, groupPeople, groupGames);
+	}
+
 	/**
 	 * The event behind a board link, for a screen nobody is signed in on: the overall table, how each
 	 * game stands and who's up next, and the latest results.
@@ -64,11 +101,14 @@ class EventReader {
 			.query(UUID.class).optional()
 			.orElseThrow(() -> BusinessException.notFound("That board link doesn’t work any more. Ask the organisers for the new one."));
 		var detail = build(access.event(eventId), null, null);
+		var info = detail.event();
 		var latest = new ArrayList<EventViews.Latest>();
-		var games = new ArrayList<EventViews.BoardGame>();
-		for (var game : detail.games()) {
+		var groupNames = detail.groups().stream().collect(java.util.stream.Collectors.toMap(EventViews.Group::id, EventViews.Group::name));
+		var games = detail.games().stream().map(g -> applyYouthSafe(g, info.hideStandings(), info.maskPublicNames(), groupNames)).toList();
+		var boardGames = new ArrayList<EventViews.BoardGame>();
+		for (var game : games) {
 			var name = game.category() == null ? game.name() : game.name() + " · " + game.category();
-			var places = game.places().stream().limit(3).map(e -> EventStandings.nameOf(game, e)).toList();
+			var places = info.hideStandings() ? List.<String>of() : game.places().stream().limit(3).map(e -> EventStandings.nameOf(game, e)).toList();
 			var next = new ArrayList<EventViews.Next>();
 			for (var m : game.matches()) {
 				if (m.recordedAt() != null && m.homeEntryId() != null && m.awayEntryId() != null) {
@@ -91,16 +131,16 @@ class EventReader {
 			}
 			// Soonest first where there's a time; the bracket's order where there isn't.
 			next.sort(java.util.Comparator.comparing(EventViews.Next::startsAt, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())));
-			games.add(new EventViews.BoardGame(game.id(), game.discipline(), name, game.category(), game.status(), game.location(),
+			boardGames.add(new EventViews.BoardGame(game.id(), game.discipline(), name, game.category(), game.status(), game.location(),
 					game.startsAt(), places, next.stream().limit(2).toList()));
 		}
 		latest.sort(java.util.Comparator.comparing(EventViews.Latest::at).reversed());
-		var info = detail.event();
 		// The board shows today's latest word from the organisers; yesterday's has had its moment.
 		var announcement = announcements(eventId, 1).stream().filter(a -> a.postedAt().isAfter(java.time.Instant.now().minus(java.time.Duration.ofHours(12))))
 			.findFirst().orElse(null);
 		return new EventViews.Board(info.name(), info.timezone(), detail.organisation(), info.startsOn(), info.endsOn(), info.venue(), info.status(),
-				detail.groups(), detail.table(), games, latest.stream().limit(8).toList(), java.time.Instant.now(), announcement, detail.sponsors());
+				detail.groups(), info.hideStandings() ? List.of() : detail.table(), boardGames, latest.stream().limit(8).toList(), java.time.Instant.now(), announcement, detail.sponsors(),
+				info.publicPath(), info.hideStandings(), info.streamUrl());
 	}
 
 	/**
@@ -114,11 +154,96 @@ class EventReader {
 			.param("slug", slug == null ? "" : slug.strip().toLowerCase(java.util.Locale.ROOT)).query(UUID.class).optional()
 			.orElseThrow(() -> BusinessException.notFound("This page isn’t public any more. Ask the organisers for the link."));
 		var detail = build(access.event(eventId), null, null);
+		var info = detail.event();
 		var latest = announcements(eventId, 1).stream()
 			.filter(a -> a.postedAt().isAfter(java.time.Instant.now().minus(java.time.Duration.ofHours(12))))
 			.map(a -> new EventViews.Announcement(a.id(), a.body(), a.postedAt(), null)).toList();
-		return new EventViews.Detail(detail.event().forPublic(), detail.organisation(), null, detail.groups(), List.of(),
-				detail.games().stream().map(EventViews.Game::forPublic).toList(), detail.table(), null, latest, detail.sponsors());
+		var groupNames = detail.groups().stream().collect(java.util.stream.Collectors.toMap(EventViews.Group::id, EventViews.Group::name));
+		var publicGames = detail.games().stream()
+			.map(EventViews.Game::forPublic)
+			.map(g -> applyYouthSafe(g, info.hideStandings(), info.maskPublicNames(), groupNames))
+			.toList();
+		return new EventViews.Detail(info.forPublic(), detail.organisation(), null, detail.groups(), List.of(),
+				publicGames, info.hideStandings() ? List.of() : detail.table(), null, latest, detail.sponsors());
+	}
+
+	/** Masks individual names and/or hides competitive standings on public pages & projector boards when Youth-Safe toggles are on. */
+	private static EventViews.Game applyYouthSafe(EventViews.Game game, boolean hideStandings, boolean maskPublicNames, Map<UUID, String> groupNames) {
+		if (!hideStandings && !maskPublicNames) {
+			return game;
+		}
+		var entries = game.entries();
+		if (maskPublicNames && !"team".equals(game.entryKind())) {
+			var counters = new HashMap<String, Integer>();
+			entries = entries.stream().map(e -> {
+				var base = e.groupId() != null ? groupNames.getOrDefault(e.groupId(), "Participant") : "Participant";
+				var n = counters.merge(base, 1, Integer::sum);
+				return new EventViews.Entry(e.id(), base + " #" + n, e.groupId(), List.of(), e.seed(), e.status(), e.pool());
+			}).toList();
+		}
+		return new EventViews.Game(game.id(), game.discipline(), game.name(), game.category(), game.entryKind(), game.teamSize(), game.format(),
+				game.scoring(), game.bestOf(), game.drawsAllowed(), game.thirdPlace(), game.heatSize(), game.advancePerHeat(), game.poolSize(),
+				game.advancePerPool(), game.location(), game.startsAt(), game.matchMinutes(), game.locations(), game.status(), game.position(),
+				game.coordinators(), entries, game.interested(), game.matches(), game.heats(),
+				hideStandings ? null : game.table(), hideStandings ? null : game.pools(), hideStandings ? List.of() : game.places(),
+				game.scorerLinkActive(), game.plate(), hideStandings ? null : game.plateWinnerEntryId(), game.streamUrl());
+	}
+
+	/** Opt-in public directory of Games Days & Cups: featured ("Fokus") first, then chronological. */
+	@Transactional(readOnly = true)
+	List<EventViews.DirectoryEntry> directory(String area, String discipline, String when, Boolean registrationOpen, String query) {
+		var today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+		var sql = new StringBuilder("""
+				SELECT e.id, e.name, o.name AS org_name, o.primary_colour, e.starts_on, e.ends_on, e.venue_name, e.venue_area,
+				       e.status, e.registration_open, e.featured, e.public_slug, e.stream_url IS NOT NULL AS has_stream,
+				       (SELECT count(*) FROM event_groups g WHERE g.event_id = e.id) AS groups_count,
+				       COALESCE((SELECT array_agg(DISTINCT gm.discipline) FROM event_games gm WHERE gm.event_id = e.id), ARRAY[]::text[]) AS disciplines
+				FROM events e
+				JOIN organisations o ON o.id = e.organisation_id
+				WHERE e.listed_in_directory = true AND e.public_slug IS NOT NULL AND e.status <> 'cancelled'
+				""");
+		var params = new HashMap<String, Object>();
+		if ("live".equals(when)) {
+			sql.append(" AND e.starts_on <= :today AND e.ends_on >= :today AND e.status = 'open'");
+			params.put("today", today);
+		}
+		else if ("past".equals(when)) {
+			sql.append(" AND (e.ends_on < :today OR e.status = 'finished')");
+			params.put("today", today);
+		}
+		else {
+			sql.append(" AND e.ends_on >= :today AND e.status = 'open'");
+			params.put("today", today);
+		}
+		if (Boolean.TRUE.equals(registrationOpen)) {
+			sql.append(" AND e.registration_open = true");
+		}
+		if (area != null && !area.isBlank()) {
+			sql.append(" AND lower(coalesce(e.venue_area, '') || ' ' || coalesce(e.venue_name, '')) LIKE :area");
+			params.put("area", "%" + area.strip().toLowerCase(java.util.Locale.ROOT) + "%");
+		}
+		if (query != null && !query.isBlank()) {
+			sql.append(" AND lower(e.name || ' ' || o.name || ' ' || coalesce(e.venue_area, '')) LIKE :q");
+			params.put("q", "%" + query.strip().toLowerCase(java.util.Locale.ROOT) + "%");
+		}
+		if (discipline != null && !discipline.isBlank()) {
+			sql.append(" AND EXISTS (SELECT 1 FROM event_games gm WHERE gm.event_id = e.id AND gm.discipline = :disc)");
+			params.put("disc", discipline.strip().toLowerCase(java.util.Locale.ROOT));
+		}
+		sql.append(" ORDER BY e.featured DESC, e.starts_on ASC LIMIT 60");
+		var stmt = jdbc.sql(sql.toString());
+		for (var e : params.entrySet()) {
+			stmt = stmt.param(e.getKey(), e.getValue());
+		}
+		return stmt.query((rs, n) -> {
+			var arr = rs.getArray("disciplines");
+			var discs = arr == null ? List.<String>of() : Arrays.asList((String[]) arr.getArray());
+			return new EventViews.DirectoryEntry((UUID) rs.getObject("id"), rs.getString("name"), rs.getString("org_name"),
+					rs.getString("primary_colour"), rs.getObject("starts_on", java.time.LocalDate.class),
+					rs.getObject("ends_on", java.time.LocalDate.class), rs.getString("venue_name"), rs.getString("venue_area"),
+					rs.getString("status"), rs.getBoolean("registration_open"), rs.getBoolean("featured"),
+					"/e/" + rs.getString("public_slug"), discs, rs.getInt("groups_count"), rs.getBoolean("has_stream"));
+		}).list();
 	}
 
 	/** The whole event. {@code role} null for the board, which shows no viewer and no links. */
@@ -128,7 +253,8 @@ class EventReader {
 		var groups = groups(eventId);
 		var linked = new HashSet<UUID>();
 		var people = jdbc.sql("""
-				SELECT id, display_name, group_id, user_id, source, fee_paid_via, fee_paid_at, guest_phone FROM event_people
+				SELECT id, display_name, group_id, user_id, source, fee_paid_via, fee_paid_at, guest_phone, shirt_size, meal_note, jersey_number
+				FROM event_people
 				WHERE event_id = :event ORDER BY lower(display_name), created_at
 				""").param("event", eventId).query((rs, n) -> {
 				var userId = (UUID) rs.getObject("user_id");
@@ -138,7 +264,7 @@ class EventReader {
 				var paidAt = rs.getObject("fee_paid_at", java.time.OffsetDateTime.class);
 				return new EventViews.Person((UUID) rs.getObject("id"), rs.getString("display_name"), (UUID) rs.getObject("group_id"),
 						userId, null, rs.getString("source"), rs.getString("fee_paid_via"), paidAt == null ? null : paidAt.toInstant(),
-						rs.getString("guest_phone"));
+						rs.getString("guest_phone"), rs.getString("shirt_size"), rs.getString("meal_note"), rs.getString("jersey_number"));
 			}).list();
 
 		var coordinatorRows = jdbc.sql("""
@@ -149,7 +275,7 @@ class EventReader {
 		var accounts = users.findAll(linked);
 		people = people.stream().map(p -> p.userId() == null || !accounts.containsKey(p.userId()) ? p
 				: new EventViews.Person(p.id(), p.name(), p.groupId(), p.userId(), accounts.get(p.userId()).avatar(), p.source(), p.feePaidVia(),
-						p.feePaidAt(), p.guestPhone())).toList();
+						p.feePaidAt(), p.guestPhone(), p.shirtSize(), p.mealNote(), p.jerseyNumber())).toList();
 
 		var coordinators = new HashMap<UUID, List<EventViews.Coordinator>>();
 		var mine = new ArrayList<UUID>();
@@ -187,6 +313,12 @@ class EventReader {
 				""").param("event", eventId).query((rs, n) -> new UUID[] { (UUID) rs.getObject(1), (UUID) rs.getObject(2) }).list()
 			.forEach(r -> interest.computeIfAbsent(r[0], k -> new ArrayList<>()).add(r[1]));
 
+		var admin = "admin".equals(role);
+		var activeScorers = admin ? new HashSet<>(jdbc.sql("""
+				SELECT s.game_id FROM event_game_scorers s JOIN event_games g ON g.id = s.game_id
+				WHERE g.event_id = :event AND s.revoked_at IS NULL
+				""").param("event", eventId).query(UUID.class).list()) : java.util.Set.<UUID>of();
+
 		var games = jdbc.sql("SELECT * FROM event_games WHERE event_id = :event ORDER BY position").param("event", eventId)
 			.query((rs, n) -> {
 				var id = (UUID) rs.getObject("id");
@@ -198,14 +330,14 @@ class EventReader {
 						instant(rs, "starts_at"), shortOrNull(rs, "match_minutes"), locations(rs.getArray("locations")),
 						rs.getString("status"), rs.getInt("position"),
 						coordinators.getOrDefault(id, List.of()), entries.getOrDefault(id, List.of()), interest.getOrDefault(id, List.of()),
-						List.of(), List.of(), null, null, List.of());
+						List.of(), List.of(), null, null, List.of(), admin && activeScorers.contains(id) ? Boolean.TRUE : null,
+						rs.getBoolean("plate"), null, rs.getString("stream_url"));
 			}).list();
 
 		var play = standings.load(eventId);
 		var played = games.stream().map(g -> standings.withPlay(g, play)).toList();
 		var table = standings.groupTable(groups, info.placingPoints(), played);
 
-		var admin = "admin".equals(role);
 		var represents = role == null ? List.<UUID>of() : access.represented(eventId, viewerId);
 		var links = admin ? links(eventId) : null;
 		var viewer = role == null ? null
@@ -260,12 +392,13 @@ class EventReader {
 	/** The event's sponsors, the headline sponsor first. */
 	List<EventViews.Sponsor> sponsors(UUID eventId) {
 		return jdbc.sql("""
-				SELECT id, name, headline, logo_version, logo IS NOT NULL AS has_logo FROM event_sponsors
+				SELECT id, name, headline, logo_version, logo IS NOT NULL AS has_logo, website_url, tagline FROM event_sponsors
 				WHERE event_id = :event ORDER BY headline DESC, position, created_at
 				""").param("event", eventId).query((rs, n) -> {
 				var id = (UUID) rs.getObject("id");
 				return new EventViews.Sponsor(id, rs.getString("name"), rs.getBoolean("headline"),
-						rs.getBoolean("has_logo") ? "/events/sponsors/%s/logo?v=%d".formatted(id, rs.getInt("logo_version")) : null);
+						rs.getBoolean("has_logo") ? "/events/sponsors/%s/logo?v=%d".formatted(id, rs.getInt("logo_version")) : null,
+						rs.getString("website_url"), rs.getString("tagline"));
 			}).list();
 	}
 
@@ -276,7 +409,9 @@ class EventReader {
 				rs.getString("timezone"), rs.getString("country").strip(), venue(rs), rs.getString("status"),
 				rs.getBoolean("registration_open"), points(rs.getArray("placing_points")), instant(rs, "created_at"),
 				rs.getObject("entry_fee", Long.class), com.playchale.api.market.Market.get(rs.getString("country").strip()).currency(),
-				rs.getString("public_slug") == null ? null : "/e/" + rs.getString("public_slug"), rs.getObject("group_fee", Long.class)))
+				rs.getString("public_slug") == null ? null : "/e/" + rs.getString("public_slug"), rs.getObject("group_fee", Long.class),
+				rs.getBoolean("hide_standings"), rs.getBoolean("mask_public_names"), rs.getBoolean("listed_in_directory"),
+				rs.getBoolean("featured"), rs.getString("stream_url")))
 			.optional().orElseThrow(() -> BusinessException.notFound(EventAccess.GONE));
 	}
 

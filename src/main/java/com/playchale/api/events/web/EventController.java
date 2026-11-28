@@ -9,6 +9,7 @@ import com.playchale.api.events.internal.domain.ResultRules;
 import com.playchale.api.events.internal.service.EventGameService;
 import com.playchale.api.events.internal.service.EventGuestService;
 import com.playchale.api.events.internal.service.EventPlayService;
+import com.playchale.api.events.internal.service.EventScorerService;
 import com.playchale.api.events.internal.service.EventService;
 import com.playchale.api.events.internal.service.EventSponsorService;
 import com.playchale.api.events.internal.service.EventViews;
@@ -47,12 +48,22 @@ class EventController {
 
 	private final EventGuestService guests;
 
-	EventController(EventService events, EventGameService games, EventPlayService play, EventSponsorService sponsors, EventGuestService guests) {
+	private final EventScorerService scorers;
+
+	EventController(EventService events, EventGameService games, EventPlayService play, EventSponsorService sponsors, EventGuestService guests,
+			EventScorerService scorers) {
 		this.events = events;
 		this.games = games;
 		this.play = play;
 		this.sponsors = sponsors;
 		this.guests = guests;
+		this.scorers = scorers;
+	}
+
+	record ScorerLinkRequest(String label) {
+	}
+
+	record ScorerVerifyRequest(String pin) {
 	}
 
 	record PlacingsRequest(List<EventPlayService.Placing> placings) {
@@ -62,6 +73,9 @@ class EventController {
 	}
 
 	record PublicPageRequest(Boolean on) {
+	}
+
+	record DirectoryRequest(Boolean listed) {
 	}
 
 	record JoinRequest(UUID groupId, List<UUID> gameIds) {
@@ -177,6 +191,39 @@ class EventController {
 	@PostMapping("/events/reps/{code}")
 	EventViews.Detail becomeRep(CurrentUser me, @PathVariable String code) {
 		return events.becomeRep(code, me.id());
+	}
+
+	/** Accountless MyTeam workspace for a group's revocable rep link. */
+	@GetMapping("/events/reps/{code}/workspace")
+	EventViews.RepWorkspace repWorkspace(@PathVariable String code) {
+		return events.repWorkspace(code);
+	}
+
+	@PostMapping("/events/reps/{code}/people")
+	EventViews.RepWorkspace repAddPeople(@PathVariable String code, @RequestBody PeopleRequest request) {
+		return events.repAddPeople(code, request.people());
+	}
+
+	@PatchMapping("/events/reps/{code}/people/{personId}")
+	EventViews.RepWorkspace repUpdatePerson(@PathVariable String code, @PathVariable UUID personId,
+			@RequestBody EventService.PersonInput request) {
+		return events.repUpdatePerson(code, personId, request);
+	}
+
+	@DeleteMapping("/events/reps/{code}/people/{personId}")
+	EventViews.RepWorkspace repRemovePerson(@PathVariable String code, @PathVariable UUID personId) {
+		return events.repRemovePerson(code, personId);
+	}
+
+	@PostMapping("/events/reps/{code}/games/{gameId}/entries")
+	EventViews.RepWorkspace repAddEntry(@PathVariable String code, @PathVariable UUID gameId,
+			@RequestBody EventGameService.EntryInput request) {
+		return games.repAddEntry(code, gameId, request);
+	}
+
+	@DeleteMapping("/events/reps/{code}/games/{gameId}/entries/{entryId}")
+	EventViews.RepWorkspace repRemoveEntry(@PathVariable String code, @PathVariable UUID gameId, @PathVariable UUID entryId) {
+		return games.repRemoveEntry(code, gameId, entryId);
 	}
 
 	/* Sponsors */
@@ -361,6 +408,59 @@ class EventController {
 		return games.coordinators(id, gameId, request.userIds(), me.id());
 	}
 
+	/* Court scorers: accountless magic link + 6-digit PIN per game */
+
+	@PostMapping("/events/{id}/games/{gameId}/scorer-link")
+	EventViews.ScorerLink issueScorerLink(CurrentUser me, @PathVariable UUID id, @PathVariable UUID gameId,
+			@RequestBody(required = false) ScorerLinkRequest request) {
+		return scorers.issue(id, gameId, request == null ? null : request.label(), me.id());
+	}
+
+	@DeleteMapping("/events/{id}/games/{gameId}/scorer-link")
+	EventViews.Detail revokeScorerLink(CurrentUser me, @PathVariable UUID id, @PathVariable UUID gameId) {
+		return scorers.revoke(id, gameId, me.id());
+	}
+
+	@GetMapping("/events/score/{token}")
+	EventViews.ScorerPreview scorerPreview(@PathVariable String token) {
+		return scorers.preview(token);
+	}
+
+	@PostMapping("/events/score/{token}/verify")
+	EventViews.ScorerWorkspace scorerVerify(@PathVariable String token, @RequestBody ScorerVerifyRequest request, HttpServletRequest http) {
+		return scorers.verify(token, request == null ? null : request.pin(), http.getRemoteAddr());
+	}
+
+	@PutMapping("/events/score/{token}/matches/{matchId}/result")
+	EventViews.ScorerWorkspace scorerRecordMatch(@PathVariable String token, @PathVariable UUID matchId,
+			@RequestHeader("X-Scorer-Pin") String pin, @RequestBody ResultRules.Asked request, HttpServletRequest http) {
+		return scorers.recordMatch(token, pin, matchId, request, http.getRemoteAddr());
+	}
+
+	@DeleteMapping("/events/score/{token}/matches/{matchId}/result")
+	EventViews.ScorerWorkspace scorerClearMatch(@PathVariable String token, @PathVariable UUID matchId,
+			@RequestHeader("X-Scorer-Pin") String pin, HttpServletRequest http) {
+		return scorers.clearMatch(token, pin, matchId, http.getRemoteAddr());
+	}
+
+	@PutMapping("/events/score/{token}/matches/{matchId}/slot")
+	EventViews.ScorerWorkspace scorerMoveMatch(@PathVariable String token, @PathVariable UUID matchId,
+			@RequestHeader("X-Scorer-Pin") String pin, @RequestBody EventPlayService.Slot request, HttpServletRequest http) {
+		return scorers.moveMatch(token, pin, matchId, request, http.getRemoteAddr());
+	}
+
+	@PutMapping("/events/score/{token}/heats/{heatId}/placings")
+	EventViews.ScorerWorkspace scorerRecordHeat(@PathVariable String token, @PathVariable UUID heatId,
+			@RequestHeader("X-Scorer-Pin") String pin, @RequestBody PlacingsRequest request, HttpServletRequest http) {
+		return scorers.recordHeat(token, pin, heatId, request.placings(), http.getRemoteAddr());
+	}
+
+	@DeleteMapping("/events/score/{token}/heats/{heatId}/placings")
+	EventViews.ScorerWorkspace scorerClearHeat(@PathVariable String token, @PathVariable UUID heatId,
+			@RequestHeader("X-Scorer-Pin") String pin, HttpServletRequest http) {
+		return scorers.clearHeat(token, pin, heatId, http.getRemoteAddr());
+	}
+
 	/* Playing */
 
 	@PostMapping("/events/{id}/games/{gameId}/draw")
@@ -418,11 +518,33 @@ class EventController {
 		return play.reopen(id, me.id());
 	}
 
-	/** The projector board: no sign-in, so anyone with the link can put it on a screen. */
+	/** Opt-in public directory of upcoming & live Games Days (/public/events). */
+	@GetMapping("/public/events")
+	List<EventViews.DirectoryEntry> directory(
+			@org.springframework.web.bind.annotation.RequestParam(required = false) String area,
+			@org.springframework.web.bind.annotation.RequestParam(required = false) String discipline,
+			@org.springframework.web.bind.annotation.RequestParam(required = false) String when,
+			@org.springframework.web.bind.annotation.RequestParam(required = false) Boolean registrationOpen,
+			@org.springframework.web.bind.annotation.RequestParam(required = false) String q) {
+		return events.directory(area, discipline, when, registrationOpen, q);
+	}
+
 	/** An event's public page: open to anyone with the link, while its admins keep it on. */
 	@GetMapping("/public/events/{slug}")
-	EventViews.Detail publicView(@PathVariable String slug) {
-		return events.publicView(slug);
+	EventViews.Detail publicView(@PathVariable String slug, HttpServletRequest http) {
+		var detail = events.publicView(slug);
+		if (!isBot(http)) {
+			sponsors.recordView(detail.event().id(), "public_page");
+		}
+		return detail;
+	}
+
+	@PostMapping("/public/events/{slug}/sponsors/{sponsorId}/click")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	void sponsorClick(@PathVariable String slug, @PathVariable UUID sponsorId, HttpServletRequest http) {
+		if (!isBot(http)) {
+			sponsors.recordSponsorClick(slug, sponsorId);
+		}
 	}
 
 	@PutMapping("/events/{id}/public-page")
@@ -430,9 +552,40 @@ class EventController {
 		return events.publicPage(id, Boolean.TRUE.equals(request.on()), me.id());
 	}
 
+	@PutMapping("/events/{id}/directory")
+	EventViews.Detail setDirectory(CurrentUser me, @PathVariable UUID id, @RequestBody DirectoryRequest request) {
+		return events.setDirectory(id, Boolean.TRUE.equals(request.listed()), me.id());
+	}
+
+	@GetMapping("/events/{id}/reach")
+	EventViews.ReachReport reach(CurrentUser me, @PathVariable UUID id) {
+		return sponsors.reach(id, me.id());
+	}
+
 	@GetMapping("/boards/{token}")
-	EventViews.Board board(@PathVariable String token) {
-		return play.board(token);
+	EventViews.Board board(@PathVariable String token, HttpServletRequest http) {
+		var board = play.board(token);
+		if (!isBot(http) && board.publicPath() != null) {
+			// Board view counted silently via public slug lookup if public page is enabled
+			var slug = board.publicPath().startsWith("/e/") ? board.publicPath().substring(3) : null;
+			if (slug != null) {
+				try {
+					sponsors.recordView(events.publicView(slug).event().id(), "board");
+				}
+				catch (RuntimeException ignored) {
+				}
+			}
+		}
+		return board;
+	}
+
+	private static boolean isBot(HttpServletRequest http) {
+		var ua = http == null ? null : http.getHeader(HttpHeaders.USER_AGENT);
+		if (ua == null) {
+			return false;
+		}
+		var lower = ua.toLowerCase(java.util.Locale.ROOT);
+		return lower.contains("bot") || lower.contains("spider") || lower.contains("crawl") || lower.contains("headless");
 	}
 
 		/* Entries */

@@ -13,14 +13,25 @@ import com.playchale.api.shared.error.BusinessException;
  */
 public record GameSettings(String discipline, String name, String category, String entryKind, Integer teamSize, String format,
 		String scoring, Integer bestOf, boolean drawsAllowed, boolean thirdPlace, Integer heatSize, Integer advancePerHeat,
-		String location, Instant startsAt, Integer poolSize, Integer advancePerPool) {
+		String location, Instant startsAt, Integer poolSize, Integer advancePerPool, boolean plate, String streamUrl) {
 
 	private static final List<Integer> BEST_OF = List.of(1, 3, 5);
+
+	private static final List<String> STREAM_HOSTS = List.of("youtube.com", "youtu.be", "facebook.com", "fb.watch", "tiktok.com",
+			"twitch.tv", "solidsport.com", "vimeo.com");
 
 	/** What the admin asked for. Any of it may be left out. */
 	public record Asked(String discipline, String name, String category, String entryKind, Integer teamSize, String format,
 			String scoring, Integer bestOf, Boolean drawsAllowed, Boolean thirdPlace, Integer heatSize, Integer advancePerHeat,
-			String location, Instant startsAt, Integer poolSize, Integer advancePerPool) {
+			String location, Instant startsAt, Integer poolSize, Integer advancePerPool, Boolean plate, String streamUrl) {
+
+		public Asked(String discipline, String name, String category, String entryKind, Integer teamSize, String format,
+				String scoring, Integer bestOf, Boolean drawsAllowed, Boolean thirdPlace, Integer heatSize, Integer advancePerHeat,
+				String location, Instant startsAt, Integer poolSize, Integer advancePerPool) {
+			this(discipline, name, category, entryKind, teamSize, format, scoring, bestOf, drawsAllowed, thirdPlace, heatSize,
+					advancePerHeat, location, startsAt, poolSize, advancePerPool, null, null);
+		}
+
 	}
 
 	public static GameSettings of(Asked asked) {
@@ -50,6 +61,7 @@ public record GameSettings(String discipline, String name, String category, Stri
 		var draws = ("league".equals(format) || "pools".equals(format)) && !"sets".equals(scoring)
 				&& (asked.drawsAllowed() != null ? asked.drawsAllowed() : discipline.draws());
 		var thirdPlace = ("knockout".equals(format) || "pools".equals(format)) && Boolean.TRUE.equals(asked.thirdPlace());
+		var plate = ("knockout".equals(format) || "pools".equals(format)) && Boolean.TRUE.equals(asked.plate());
 
 		Integer poolSize = null;
 		Integer advancePerPool = null;
@@ -88,7 +100,26 @@ public record GameSettings(String discipline, String name, String category, Stri
 			teamSize = 2;
 		}
 		return new GameSettings(discipline.key(), name, category, entryKind, teamSize, format, scoring, bestOf, draws, thirdPlace,
-				heatSize, advance, text(asked.location(), 60), asked.startsAt(), poolSize, advancePerPool);
+				heatSize, advance, text(asked.location(), 60), asked.startsAt(), poolSize, advancePerPool, plate, streamUrl(asked.streamUrl()));
+	}
+
+	/** Validates an optional live-stream URL against safe HTTPS broadcast platforms. */
+	public static String streamUrl(String raw) {
+		var clean = text(raw, 300);
+		if (clean == null) {
+			return null;
+		}
+		try {
+			var uri = java.net.URI.create(clean);
+			var host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(java.util.Locale.ROOT);
+			if (!"https".equalsIgnoreCase(uri.getScheme()) || STREAM_HOSTS.stream().noneMatch(h -> host.equals(h) || host.endsWith("." + h))) {
+				throw BusinessException.invalid("Use an https:// link from YouTube, Facebook, TikTok, Twitch, SolidSport, or Vimeo.");
+			}
+			return clean;
+		}
+		catch (IllegalArgumentException bad) {
+			throw BusinessException.invalid("That live-stream link doesn’t look like a valid https:// URL.");
+		}
 	}
 
 	/** A ready-made game is scored its own way; a custom one the way the admin picked. */

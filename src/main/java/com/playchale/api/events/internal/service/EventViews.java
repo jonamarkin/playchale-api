@@ -37,12 +37,14 @@ public final class EventViews {
 	@JsonInclude(JsonInclude.Include.NON_NULL)
 	public record Info(UUID id, UUID organisationId, String name, LocalDate startsOn, LocalDate endsOn, String timezone, String country,
 			Venue venue, String status, boolean registrationOpen, List<Integer> placingPoints, Instant createdAt, Long entryFee, String currency,
-			String publicPath, Long groupFee) {
+			String publicPath, Long groupFee, boolean hideStandings, boolean maskPublicNames, boolean listedInDirectory, boolean featured,
+			String streamUrl) {
 
 		/** As the public page shows it: nothing about money. */
 		Info forPublic() {
-			return new Info(id, organisationId, name, startsOn, endsOn, timezone, country, venue, status, registrationOpen, placingPoints,
-					createdAt, null, null, publicPath, null);
+			return new Info(id, organisationId, name, startsOn, endsOn, timezone, country, venue, status, registrationOpen,
+					hideStandings ? List.of() : placingPoints, createdAt, null, null, publicPath, null, hideStandings, maskPublicNames,
+					listedInDirectory, featured, streamUrl);
 		}
 
 	}
@@ -83,22 +85,22 @@ public final class EventViews {
 
 	/** A sponsor of the event. {@code logoUrl} is an address on the API, when it has a logo. */
 	@JsonInclude(JsonInclude.Include.NON_NULL)
-	public record Sponsor(UUID id, String name, boolean headline, String logoUrl) {
+	public record Sponsor(UUID id, String name, boolean headline, String logoUrl, String websiteUrl, String tagline) {
 	}
 
 	/** Someone taking part. {@code userId} only when they joined with their own account. */
 	@JsonInclude(JsonInclude.Include.NON_NULL)
 	public record Person(UUID id, String name, UUID groupId, UUID userId, String avatar, String source, String feePaidVia, Instant feePaidAt,
-			String guestPhone) {
+			String guestPhone, String shirtSize, String mealNote, String jerseyNumber) {
 
-		/** The same person, without whether they've paid: for anyone but an admin, or the person themselves. */
+		/** The same person, without whether they've paid or their logistics: for anyone but an admin, rep, or the person themselves. */
 		Person withoutFee() {
-			return new Person(id, name, groupId, userId, avatar, source, null, null, guestPhone);
+			return new Person(id, name, groupId, userId, avatar, source, null, null, guestPhone, null, null, null);
 		}
 
 		/** The same person, without a guest's number: that's for the organisers only. */
 		Person withoutPhone() {
-			return new Person(id, name, groupId, userId, avatar, source, feePaidVia, feePaidAt, null);
+			return new Person(id, name, groupId, userId, avatar, source, feePaidVia, feePaidAt, null, shirtSize, mealNote, jerseyNumber);
 		}
 	}
 
@@ -121,20 +123,21 @@ public final class EventViews {
 			String scoring, Integer bestOf, boolean drawsAllowed, boolean thirdPlace, Integer heatSize, Integer advancePerHeat,
 			Integer poolSize, Integer advancePerPool, String location, Instant startsAt, Integer matchMinutes, List<String> locations,
 			String status, int position, List<Coordinator> coordinators, List<Entry> entries, List<UUID> interested, List<Match> matches,
-			List<Heat> heats, List<LeagueRow> table, List<Pool> pools, List<UUID> places) {
+			List<Heat> heats, List<LeagueRow> table, List<Pool> pools, List<UUID> places, Boolean scorerLinkActive, boolean plate,
+			UUID plateWinnerEntryId, String streamUrl) {
 
 		/** As the public page shows it: entries by name, with nobody's place in the event and no staff. */
 		Game forPublic() {
 			var named = entries.stream().map(e -> new Entry(e.id(), e.name(), e.groupId(), List.of(), e.seed(), e.status(), e.pool())).toList();
 			return new Game(id, discipline, name, category, entryKind, teamSize, format, scoring, bestOf, drawsAllowed, thirdPlace, heatSize,
 					advancePerHeat, poolSize, advancePerPool, location, startsAt, matchMinutes, locations, status, position, List.of(), named,
-					List.of(), matches, heats, table, pools, places);
+					List.of(), matches, heats, table, pools, places, null, plate, plateWinnerEntryId, streamUrl);
 		}
 
-		Game withPlay(List<Match> matches, List<Heat> heats, List<LeagueRow> table, List<Pool> pools, List<UUID> places) {
+		Game withPlay(List<Match> matches, List<Heat> heats, List<LeagueRow> table, List<Pool> pools, List<UUID> places, UUID plateWinnerEntryId) {
 			return new Game(id, discipline, name, category, entryKind, teamSize, format, scoring, bestOf, drawsAllowed, thirdPlace,
 					heatSize, advancePerHeat, poolSize, advancePerPool, location, startsAt, matchMinutes, locations, status, position,
-					coordinators, entries, interested, matches, heats, table, pools, places);
+					coordinators, entries, interested, matches, heats, table, pools, places, scorerLinkActive, plate, plateWinnerEntryId, streamUrl);
 		}
 
 	}
@@ -153,7 +156,7 @@ public final class EventViews {
 	@JsonInclude(JsonInclude.Include.NON_NULL)
 	public record Match(UUID id, int round, int slot, boolean thirdPlace, UUID homeEntryId, UUID awayEntryId, Integer homeScore,
 			Integer awayScore, List<SetScore> sets, UUID winnerEntryId, String decidedBy, Integer homePenalties, Integer awayPenalties,
-			Instant startsAt, String location, Instant recordedAt, Integer pool) {
+			Instant startsAt, String location, Instant recordedAt, Integer pool, String bracket) {
 	}
 
 	@JsonInclude(JsonInclude.Include.NON_NULL)
@@ -212,7 +215,43 @@ public final class EventViews {
 	@JsonInclude(JsonInclude.Include.NON_NULL)
 	public record Board(String name, String timezone, Brand organisation, LocalDate startsOn, LocalDate endsOn, Venue venue, String status,
 			List<Group> groups, List<GroupRow> table, List<BoardGame> games, List<Latest> latest, Instant at, Announcement announcement,
+			List<Sponsor> sponsors, String publicPath, boolean hideStandings, String streamUrl) {
+	}
+
+	/** One listed event in the opt-in public directory (/public/events). */
+	@JsonInclude(JsonInclude.Include.NON_NULL)
+	public record DirectoryEntry(UUID id, String name, String organisationName, String organisationColour, LocalDate startsOn,
+			LocalDate endsOn, String venueName, String venueArea, String status, boolean registrationOpen, boolean featured,
+			String publicPath, List<String> disciplines, int groups, boolean hasStream) {
+	}
+
+	/** 1-page post-event Sponsor Reach Summary for organisers. */
+	@JsonInclude(JsonInclude.Include.NON_NULL)
+	public record ReachReport(UUID eventId, String eventName, String organisationName, LocalDate startsOn, LocalDate endsOn,
+			int publicPageViews, int boardViews, int sponsorClicks, int peopleCount, int groupsCount, int matchesPlayed,
 			List<Sponsor> sponsors) {
+	}
+
+	/** A one-time scorer link and 6-digit PIN issued for a game: shown once when created or rotated. */
+	public record ScorerLink(String url, String pin) {
+	}
+
+	/** What a court-scorer link is for, before entering its PIN. */
+	@JsonInclude(JsonInclude.Include.NON_NULL)
+	public record ScorerPreview(UUID eventId, String eventName, Brand organisation, UUID gameId, String gameName, String category,
+			String discipline, String status, String eventStatus) {
+	}
+
+	/** The single-game scoring screen unlocked by a court-scorer link + PIN. */
+	@JsonInclude(JsonInclude.Include.NON_NULL)
+	public record ScorerWorkspace(UUID eventId, String eventName, String timezone, Brand organisation, String eventStatus,
+			List<Group> groups, Game game) {
+	}
+
+	/** Accountless MyTeam workspace unlocked by a group's revocable rep link. */
+	@JsonInclude(JsonInclude.Include.NON_NULL)
+	public record RepWorkspace(UUID eventId, String eventName, Brand organisation, LocalDate startsOn, LocalDate endsOn, String status,
+			boolean registrationOpen, Long entryFee, Long groupFee, String currency, Group group, List<Person> people, List<Game> games) {
 	}
 
 	/**

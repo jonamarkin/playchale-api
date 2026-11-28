@@ -87,12 +87,12 @@ public class EventPlayService {
 
 	/** What a game is played with, beyond what the rules turn on. */
 	private record Settings(Integer bestOf, boolean drawsAllowed, boolean thirdPlace, Integer heatSize, Integer advance, String location,
-			Instant startsAt, Integer poolSize, Integer advancePerPool) {
+			Instant startsAt, Integer poolSize, Integer advancePerPool, boolean plate) {
 	}
 
 	/** A match; {@code pool} set for a pool match, null for a knockout's or a league's. */
 	private record MatchRow(UUID id, UUID gameId, int round, int slot, boolean thirdPlace, UUID home, UUID away, UUID winner,
-			boolean recorded, Integer pool) {
+			boolean recorded, Integer pool, String bracket) {
 
 		UUID loser() {
 			return winner == null || home == null || away == null ? null : winner.equals(home) ? away : home;
@@ -260,23 +260,36 @@ public class EventPlayService {
 	public EventViews.Detail moveMatch(UUID eventId, UUID matchId, Slot slot, UUID userId) {
 		var match = match(eventId, matchId);
 		var game = access.requireRunner(eventId, match.gameId(), userId);
+		moveMatchCore(eventId, game, match, slot, userId);
+		return reader.detail(eventId, userId);
+	}
+
+	@Transactional
+	void moveMatchForScorer(UUID eventId, UUID gameId, UUID matchId, Slot slot) {
+		var match = match(eventId, matchId);
+		if (!match.gameId().equals(gameId)) {
+			throw BusinessException.notFound("That match isn’t in this game.");
+		}
+		moveMatchCore(eventId, access.game(eventId, gameId), match, slot, null);
+	}
+
+	private void moveMatchCore(UUID eventId, GameRow game, MatchRow match, Slot slot, UUID actorId) {
 		requireOn(eventId);
 		var location = GameSettings.text(slot == null ? null : slot.location(), 60);
 		var startsAt = slot == null ? null : slot.startsAt();
-		var before = jdbc.sql("SELECT starts_at, location FROM event_matches WHERE id = :id").param("id", matchId)
+		var before = jdbc.sql("SELECT starts_at, location FROM event_matches WHERE id = :id").param("id", match.id())
 			.query((rs, n) -> new Slot(rs.getTimestamp(1) == null ? null : rs.getTimestamp(1).toInstant(), rs.getString(2))).single();
 		jdbc.sql("UPDATE event_matches SET starts_at = :startsAt, location = :location WHERE id = :id")
-			.param("startsAt", startsAt == null ? null : startsAt.atOffset(ZoneOffset.UTC)).param("location", location).param("id", matchId)
+			.param("startsAt", startsAt == null ? null : startsAt.atOffset(ZoneOffset.UTC)).param("location", location).param("id", match.id())
 			.update();
-		var detail = reader.detail(eventId, userId);
 		if (!match.recorded() && match.home() != null && match.away() != null && !before.equals(new Slot(startsAt, location))) {
-			tell(detail, game.id(), List.of(match.home(), match.away()), userId, played -> {
-				var m = matchView(played, matchId);
+			var detail = actorId == null ? reader.detailForSystem(eventId) : reader.detail(eventId, actorId);
+			tell(detail, game.id(), List.of(match.home(), match.away()), actorId, played -> {
+				var m = matchView(played, match.id());
 				return "Moved: %s v %s%s.".formatted(EventStandings.nameOf(played, m.homeEntryId()), EventStandings.nameOf(played, m.awayEntryId()),
 						at(detail, m.startsAt(), m.location(), " is now "));
 			});
 		}
-		return detail;
 	}
 
 	/** Moves one heat, or a final. Everyone in it hears, if they have an account. */
@@ -469,6 +482,20 @@ public class EventPlayService {
 	public EventViews.Detail recordMatch(UUID eventId, UUID matchId, ResultRules.Asked asked, UUID userId) {
 		var match = match(eventId, matchId);
 		var game = access.requireRunner(eventId, match.gameId(), userId);
+		recordMatchCore(eventId, game, match, asked, userId);
+		return reader.detail(eventId, userId);
+	}
+
+	@Transactional
+	void recordMatchForScorer(UUID eventId, UUID gameId, UUID matchId, ResultRules.Asked asked) {
+		var match = match(eventId, matchId);
+		if (!match.gameId().equals(gameId)) {
+			throw BusinessException.notFound("That match isn’t in this game.");
+		}
+		recordMatchCore(eventId, access.game(eventId, gameId), match, asked, null);
+	}
+
+	private void recordMatchCore(UUID eventId, GameRow game, MatchRow match, ResultRules.Asked asked, UUID actorId) {
 		requireOn(eventId);
 		if (match.home() == null || match.away() == null) {
 			throw BusinessException.conflict("Both sides need to be known first.");
@@ -490,24 +517,23 @@ public class EventPlayService {
 				       home_penalties = :hp, away_penalties = :ap, recorded_by = :user, recorded_at = :now
 				WHERE id = :id
 				""").param("hs", result.homeScore()).param("as", result.awayScore()).param("winner", winner).param("by", result.decidedBy())
-			.param("hp", result.homePenalties()).param("ap", result.awayPenalties()).param("user", userId).param("now", now())
-			.param("id", matchId).update();
-		jdbc.sql("DELETE FROM event_match_sets WHERE match_id = :id").param("id", matchId).update();
+			.param("hp", result.homePenalties()).param("ap", result.awayPenalties()).param("user", actorId).param("now", now())
+			.param("id", match.id()).update();
+		jdbc.sql("DELETE FROM event_match_sets WHERE match_id = :id").param("id", match.id()).update();
 		for (int i = 0; i < result.sets().size(); i++) {
 			var set = result.sets().get(i);
-			jdbc.sql("INSERT INTO event_match_sets (match_id, set_no, home, away) VALUES (:id, :no, :home, :away)").param("id", matchId)
+			jdbc.sql("INSERT INTO event_match_sets (match_id, set_no, home, away) VALUES (:id, :no, :home, :away)").param("id", match.id())
 				.param("no", i + 1).param("home", set.home()).param("away", set.away()).update();
 		}
 		if (pooled) {
-			remakeKnockout(game, settings, userId);
+			remakeKnockout(game, settings, actorId);
 		}
 		else if (knockout) {
 			rebuild(game, settings);
 		}
 		settle(game);
-		var detail = reader.detail(eventId, userId);
-		tell(detail, game.id(), List.of(match.home(), match.away()), userId, played -> summary(played, matchView(played, matchId)));
-		return detail;
+		var detail = actorId == null ? reader.detailForSystem(eventId) : reader.detail(eventId, actorId);
+		tell(detail, game.id(), List.of(match.home(), match.away()), actorId, played -> summary(played, matchView(played, match.id())));
 	}
 
 	/** Takes a result back, while nothing after it has been played. */
@@ -515,9 +541,23 @@ public class EventPlayService {
 	public EventViews.Detail clearMatch(UUID eventId, UUID matchId, UUID userId) {
 		var match = match(eventId, matchId);
 		var game = access.requireRunner(eventId, match.gameId(), userId);
+		clearMatchCore(eventId, game, match, userId);
+		return reader.detail(eventId, userId);
+	}
+
+	@Transactional
+	void clearMatchForScorer(UUID eventId, UUID gameId, UUID matchId) {
+		var match = match(eventId, matchId);
+		if (!match.gameId().equals(gameId)) {
+			throw BusinessException.notFound("That match isn’t in this game.");
+		}
+		clearMatchCore(eventId, access.game(eventId, gameId), match, null);
+	}
+
+	private void clearMatchCore(UUID eventId, GameRow game, MatchRow match, UUID actorId) {
 		requireOn(eventId);
 		if (!match.recorded()) {
-			return reader.detail(eventId, userId);
+			return;
 		}
 		var pooled = match.pool() != null;
 		if (pooled) {
@@ -530,16 +570,15 @@ public class EventPlayService {
 				UPDATE event_matches SET home_score = NULL, away_score = NULL, winner_entry_id = NULL, decided_by = NULL,
 				       home_penalties = NULL, away_penalties = NULL, recorded_by = NULL, recorded_at = NULL
 				WHERE id = :id
-				""").param("id", matchId).update();
-		jdbc.sql("DELETE FROM event_match_sets WHERE match_id = :id").param("id", matchId).update();
+				""").param("id", match.id()).update();
+		jdbc.sql("DELETE FROM event_match_sets WHERE match_id = :id").param("id", match.id()).update();
 		if (pooled) {
-			remakeKnockout(game, settings(game.id()), userId);
+			remakeKnockout(game, settings(game.id()), actorId);
 		}
 		else if ("knockout".equals(game.format()) || "pools".equals(game.format())) {
 			rebuild(game, settings(game.id()));
 		}
 		settle(game);
-		return reader.detail(eventId, userId);
 	}
 
 	/**
@@ -550,11 +589,25 @@ public class EventPlayService {
 	public EventViews.Detail recordHeat(UUID eventId, UUID heatId, List<Placing> placings, UUID userId) {
 		var heat = heat(eventId, heatId);
 		var game = access.requireRunner(eventId, heat.gameId(), userId);
+		recordHeatCore(eventId, game, heat, placings, userId);
+		return reader.detail(eventId, userId);
+	}
+
+	@Transactional
+	void recordHeatForScorer(UUID eventId, UUID gameId, UUID heatId, List<Placing> placings) {
+		var heat = heat(eventId, heatId);
+		if (!heat.gameId().equals(gameId)) {
+			throw BusinessException.notFound("That heat isn’t in this game.");
+		}
+		recordHeatCore(eventId, access.game(eventId, gameId), heat, placings, null);
+	}
+
+	private void recordHeatCore(UUID eventId, GameRow game, HeatRow heat, List<Placing> placings, UUID actorId) {
 		requireOn(eventId);
 		if (!heat.isFinal() && finalRun(game.id())) {
 			throw BusinessException.conflict("The final has been run, so the heats stand.");
 		}
-		var lanes = jdbc.sql("SELECT entry_id FROM event_heat_entries WHERE heat_id = :heat ORDER BY lane").param("heat", heatId)
+		var lanes = jdbc.sql("SELECT entry_id FROM event_heat_entries WHERE heat_id = :heat ORDER BY lane").param("heat", heat.id())
 			.query(UUID.class).list();
 		var places = new HashMap<UUID, Integer>();
 		var marks = new HashMap<UUID, String>();
@@ -571,17 +624,16 @@ public class EventPlayService {
 		Standings.checkPlaces(lanes, places);
 		for (var entry : lanes) {
 			jdbc.sql("UPDATE event_heat_entries SET place = :place, mark = :mark WHERE heat_id = :heat AND entry_id = :entry")
-				.param("place", places.get(entry)).param("mark", marks.get(entry)).param("heat", heatId).param("entry", entry).update();
+				.param("place", places.get(entry)).param("mark", marks.get(entry)).param("heat", heat.id()).param("entry", entry).update();
 		}
-		jdbc.sql("UPDATE event_heats SET recorded_by = :user, recorded_at = :now WHERE id = :id").param("user", userId).param("now", now())
-			.param("id", heatId).update();
+		jdbc.sql("UPDATE event_heats SET recorded_by = :user, recorded_at = :now WHERE id = :id").param("user", actorId).param("now", now())
+			.param("id", heat.id()).update();
 		if (!heat.isFinal()) {
 			remakeFinal(game);
 		}
 		settle(game);
-		var detail = reader.detail(eventId, userId);
-		tell(detail, game.id(), lanes, userId, played -> summary(played, heatView(played, heatId)));
-		return detail;
+		var detail = actorId == null ? reader.detailForSystem(eventId) : reader.detail(eventId, actorId);
+		tell(detail, game.id(), lanes, actorId, played -> summary(played, heatView(played, heat.id())));
 	}
 
 	/** Takes a heat's places back, before the final is run. */
@@ -589,17 +641,30 @@ public class EventPlayService {
 	public EventViews.Detail clearHeat(UUID eventId, UUID heatId, UUID userId) {
 		var heat = heat(eventId, heatId);
 		var game = access.requireRunner(eventId, heat.gameId(), userId);
+		clearHeatCore(eventId, game, heat);
+		return reader.detail(eventId, userId);
+	}
+
+	@Transactional
+	void clearHeatForScorer(UUID eventId, UUID gameId, UUID heatId) {
+		var heat = heat(eventId, heatId);
+		if (!heat.gameId().equals(gameId)) {
+			throw BusinessException.notFound("That heat isn’t in this game.");
+		}
+		clearHeatCore(eventId, access.game(eventId, gameId), heat);
+	}
+
+	private void clearHeatCore(UUID eventId, GameRow game, HeatRow heat) {
 		requireOn(eventId);
 		if (!heat.isFinal() && finalRun(game.id())) {
 			throw BusinessException.conflict("The final has been run, so the heats stand.");
 		}
-		jdbc.sql("UPDATE event_heat_entries SET place = NULL, mark = NULL WHERE heat_id = :heat").param("heat", heatId).update();
-		jdbc.sql("UPDATE event_heats SET recorded_by = NULL, recorded_at = NULL WHERE id = :id").param("id", heatId).update();
+		jdbc.sql("UPDATE event_heat_entries SET place = NULL, mark = NULL WHERE heat_id = :heat").param("heat", heat.id()).update();
+		jdbc.sql("UPDATE event_heats SET recorded_by = NULL, recorded_at = NULL WHERE id = :id").param("id", heat.id()).update();
 		if (!heat.isFinal()) {
 			remakeFinal(game);
 		}
 		settle(game);
-		return reader.detail(eventId, userId);
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -654,8 +719,34 @@ public class EventPlayService {
 	 * do that are refused before getting here.
 	 */
 	private void rebuild(GameRow game, Settings settings) {
-		var matches = matches(game.id());
+		rebuildBracket(game.id(), "main", settings.thirdPlace());
+		if (settings.plate()) {
+			if ("knockout".equals(game.format())) {
+				var main = matches(game.id(), "main");
+				var mainR1 = (int) main.stream().filter(m -> !m.thirdPlace() && m.round() == 1).count();
+				if (mainR1 >= 2) {
+					var plate = matches(game.id(), "plate");
+					for (int k = 0; k < mainR1 / 2; k++) {
+						var a = find(main, 1, 2 * k, false);
+						var b = find(main, 1, 2 * k + 1, false);
+						var home = a == null ? null : a.loser();
+						var away = b == null ? null : b.loser();
+						var next = find(plate, 1, k, false);
+						plate = place(game.id(), "plate", plate, next, 1, k, false, home, away);
+					}
+				}
+			}
+			rebuildBracket(game.id(), "plate", false);
+		}
+		fill(game.id(), false);
+	}
+
+	private void rebuildBracket(UUID gameId, String bracket, boolean withThird) {
+		var matches = matches(gameId, bracket);
 		var firstRound = (int) matches.stream().filter(m -> !m.thirdPlace() && m.round() == 1).count();
+		if (firstRound == 0) {
+			return;
+		}
 		var rounds = Knockout.rounds(firstRound * 2);
 		for (int round = 1; round < rounds; round++) {
 			var ties = firstRound >> (round - 1);
@@ -665,26 +756,25 @@ public class EventPlayService {
 				var home = a == null ? null : a.winner();
 				var away = b == null ? null : b.winner();
 				var next = find(matches, round + 1, k, false);
-				matches = place(game.id(), matches, next, round + 1, k, false, home, away);
+				matches = place(gameId, bracket, matches, next, round + 1, k, false, home, away);
 			}
 		}
 		var third = find(matches, rounds, 0, true);
-		if (settings.thirdPlace() && rounds >= 2) {
+		if (withThird && rounds >= 2) {
 			var semiA = find(matches, rounds - 1, 0, false);
 			var semiB = find(matches, rounds - 1, 1, false);
 			var home = semiA == null ? null : semiA.loser();
 			var away = semiB == null ? null : semiB.loser();
-			place(game.id(), matches, third, rounds, 0, true, home, away);
+			place(gameId, bracket, matches, third, rounds, 0, true, home, away);
 		}
 		else if (third != null && !third.recorded()) {
 			jdbc.sql("DELETE FROM event_matches WHERE id = :id").param("id", third.id()).update();
 		}
-		fill(game.id(), false);
 	}
 
 	/** Puts the sides into a tie, making or removing it as needed. Returns the matches as they now are. */
-	private List<MatchRow> place(UUID gameId, List<MatchRow> matches, MatchRow next, int round, int slot, boolean thirdPlace, UUID home,
-			UUID away) {
+	private List<MatchRow> place(UUID gameId, String bracket, List<MatchRow> matches, MatchRow next, int round, int slot, boolean thirdPlace,
+			UUID home, UUID away) {
 		if (next != null && next.recorded()) {
 			if (!Objects.equals(next.home(), home) || !Objects.equals(next.away(), away)) {
 				throw BusinessException.conflict("That tie has been played already. Take its result back first.");
@@ -693,35 +783,41 @@ public class EventPlayService {
 		}
 		if (next == null) {
 			if (home != null || away != null) {
-				insertMatch(gameId, round, slot, thirdPlace, home, away, null);
-				return matches(gameId);
+				insertMatch(gameId, null, bracket, round, slot, thirdPlace, home, away, null);
+				return matches(gameId, bracket);
 			}
 			return matches;
 		}
 		if (home == null && away == null) {
 			jdbc.sql("DELETE FROM event_matches WHERE id = :id").param("id", next.id()).update();
-			return matches(gameId);
+			return matches(gameId, bracket);
 		}
 		if (!Objects.equals(next.home(), home) || !Objects.equals(next.away(), away)) {
 			jdbc.sql("UPDATE event_matches SET home_entry_id = :home, away_entry_id = :away WHERE id = :id").param("home", home)
 				.param("away", away).param("id", next.id()).update();
-			return matches(gameId);
+			return matches(gameId, bracket);
 		}
 		return matches;
 	}
 
 	/**
 	 * Refuses a correction that would pull the ground from under a later match: the next round's tie
-	 * (or the third-place match, from a semi-final) mustn't have been played. Leagues have no such tie.
+	 * (or the third-place match, from a semi-final, or a Plate R1 tie) mustn't have been played.
 	 */
 	private void requireCorrectable(GameRow game, MatchRow match) {
 		if (!("knockout".equals(game.format()) || "pools".equals(game.format())) || match.thirdPlace()) {
 			return;
 		}
-		var matches = matches(game.id());
+		var matches = matches(game.id(), match.bracket());
 		var next = find(matches, match.round() + 1, match.slot() / 2, false);
 		if (next != null && next.recorded()) {
 			throw BusinessException.conflict("The next round has been played, so this result stands.");
+		}
+		if ("main".equals(match.bracket()) && match.round() == 1 && "knockout".equals(game.format())) {
+			var plateTie = find(matches(game.id(), "plate"), 1, match.slot() / 2, false);
+			if (plateTie != null && plateTie.recorded()) {
+				throw BusinessException.conflict("The Plate tie has been played, so this result stands.");
+			}
 		}
 		var firstRound = (int) matches.stream().filter(m -> !m.thirdPlace() && m.round() == 1).count();
 		var rounds = Knockout.rounds(firstRound * 2);
@@ -760,14 +856,24 @@ public class EventPlayService {
 		if (open > 0) {
 			return;
 		}
-		var view = reader.detail(game.eventId(), actorId).games().stream().filter(g -> g.id().equals(game.id())).findFirst().orElseThrow();
+		var detail = actorId == null ? reader.detailForSystem(game.eventId()) : reader.detail(game.eventId(), actorId);
+		var view = detail.games().stream().filter(g -> g.id().equals(game.id())).findFirst().orElseThrow();
 		var tables = view.pools().stream().map(p -> p.table().stream().map(EventViews.LeagueRow::entryId).toList()).toList();
 		var through = Pools.through(tables, settings.advancePerPool());
 		var poolOf = new HashMap<UUID, Integer>();
 		view.entries().stream().filter(e -> e.pool() != null).forEach(e -> poolOf.put(e.id(), e.pool()));
 		var draw = Pools.bracket(through, poolOf);
-		draw.ties().forEach(t -> insertMatch(game.id(), 1, t.slot(), false, t.home(), t.away(), null));
-		draw.byes().forEach((slot, entry) -> insertMatch(game.id(), 1, slot, false, entry, null, entry));
+		draw.ties().forEach(t -> insertMatch(game.id(), null, "main", 1, t.slot(), false, t.home(), t.away(), null));
+		draw.byes().forEach((slot, entry) -> insertMatch(game.id(), null, "main", 1, slot, false, entry, null, entry));
+		if (settings.plate()) {
+			var mainSet = new java.util.HashSet<>(through);
+			var plateEntries = tables.stream().flatMap(List::stream).filter(e -> !mainSet.contains(e)).toList();
+			if (plateEntries.size() >= 2) {
+				var plateDraw = Pools.bracket(plateEntries, poolOf);
+				plateDraw.ties().forEach(t -> insertMatch(game.id(), null, "plate", 1, t.slot(), false, t.home(), t.away(), null));
+				plateDraw.byes().forEach((slot, entry) -> insertMatch(game.id(), null, "plate", 1, slot, false, entry, null, entry));
+			}
+		}
 		rebuild(game, settings);
 		var after = jdbc.sql("""
 				SELECT home_entry_id::text || '/' || coalesce(away_entry_id::text, '') FROM event_matches
@@ -840,11 +946,12 @@ public class EventPlayService {
 
 	private Settings settings(UUID gameId) {
 		return jdbc.sql("""
-				SELECT best_of, draws_allowed, third_place, heat_size, advance_per_heat, location, starts_at, pool_size, advance_per_pool
+				SELECT best_of, draws_allowed, third_place, heat_size, advance_per_heat, location, starts_at, pool_size, advance_per_pool, plate
 				FROM event_games WHERE id = :id
 				""").param("id", gameId).query((rs, n) -> new Settings(number(rs.getObject(1)), rs.getBoolean(2), rs.getBoolean(3),
 				number(rs.getObject(4)), number(rs.getObject(5)), rs.getString(6),
-				rs.getTimestamp(7) == null ? null : rs.getTimestamp(7).toInstant(), number(rs.getObject(8)), number(rs.getObject(9)))).single();
+				rs.getTimestamp(7) == null ? null : rs.getTimestamp(7).toInstant(), number(rs.getObject(8)), number(rs.getObject(9)),
+				rs.getBoolean(10))).single();
 	}
 
 	private static Integer number(Object value) {
@@ -854,7 +961,7 @@ public class EventPlayService {
 	private MatchRow match(UUID eventId, UUID matchId) {
 		return jdbc.sql("""
 				SELECT m.id, m.game_id, m.round, m.slot, m.third_place, m.home_entry_id, m.away_entry_id, m.winner_entry_id,
-				       m.recorded_at IS NOT NULL, m.pool
+				       m.recorded_at IS NOT NULL, m.pool, m.bracket
 				FROM event_matches m JOIN event_games g ON g.id = m.game_id WHERE m.id = :id AND g.event_id = :event
 				""").param("id", matchId).param("event", eventId).query((rs, n) -> row(rs)).optional()
 			.orElseThrow(() -> BusinessException.notFound("That match isn’t in this event any more."));
@@ -869,17 +976,22 @@ public class EventPlayService {
 			.orElseThrow(() -> BusinessException.notFound("That heat isn’t in this event any more."));
 	}
 
-	/** A knockout's matches (or a league's): never a pool's, so a game in pools sees only the knockout after them. */
+	/** A knockout's main-bracket matches (or a league's): never a pool's. */
 	private List<MatchRow> matches(UUID gameId) {
+		return matches(gameId, "main");
+	}
+
+	private List<MatchRow> matches(UUID gameId, String bracket) {
 		return jdbc.sql("""
-				SELECT id, game_id, round, slot, third_place, home_entry_id, away_entry_id, winner_entry_id, recorded_at IS NOT NULL, pool
-				FROM event_matches WHERE game_id = :game AND pool IS NULL
-				""").param("game", gameId).query((rs, n) -> row(rs)).list();
+				SELECT id, game_id, round, slot, third_place, home_entry_id, away_entry_id, winner_entry_id, recorded_at IS NOT NULL, pool, bracket
+				FROM event_matches WHERE game_id = :game AND pool IS NULL AND bracket = :bracket
+				""").param("game", gameId).param("bracket", bracket).query((rs, n) -> row(rs)).list();
 	}
 
 	private static MatchRow row(java.sql.ResultSet rs) throws java.sql.SQLException {
 		return new MatchRow((UUID) rs.getObject(1), (UUID) rs.getObject(2), rs.getInt(3), rs.getInt(4), rs.getBoolean(5),
-				(UUID) rs.getObject(6), (UUID) rs.getObject(7), (UUID) rs.getObject(8), rs.getBoolean(9), number(rs.getObject(10)));
+				(UUID) rs.getObject(6), (UUID) rs.getObject(7), (UUID) rs.getObject(8), rs.getBoolean(9), number(rs.getObject(10)),
+				rs.getString(11));
 	}
 
 	private static MatchRow find(List<MatchRow> matches, int round, int slot, boolean thirdPlace) {
@@ -887,15 +999,19 @@ public class EventPlayService {
 	}
 
 	private void insertMatch(UUID gameId, int round, int slot, boolean thirdPlace, UUID home, UUID away, UUID winner) {
-		insertMatch(gameId, null, round, slot, thirdPlace, home, away, winner);
+		insertMatch(gameId, null, "main", round, slot, thirdPlace, home, away, winner);
 	}
 
 	private void insertMatch(UUID gameId, Integer pool, int round, int slot, boolean thirdPlace, UUID home, UUID away, UUID winner) {
+		insertMatch(gameId, pool, "main", round, slot, thirdPlace, home, away, winner);
+	}
+
+	private void insertMatch(UUID gameId, Integer pool, String bracket, int round, int slot, boolean thirdPlace, UUID home, UUID away, UUID winner) {
 		jdbc.sql("""
-				INSERT INTO event_matches (id, game_id, pool, round, slot, third_place, home_entry_id, away_entry_id, winner_entry_id)
-				VALUES (:id, :game, :pool, :round, :slot, :third, :home, :away, :winner)
-				""").param("id", UUID.randomUUID()).param("game", gameId).param("pool", pool).param("round", round).param("slot", slot)
-			.param("third", thirdPlace).param("home", home).param("away", away).param("winner", winner).update();
+				INSERT INTO event_matches (id, game_id, pool, bracket, round, slot, third_place, home_entry_id, away_entry_id, winner_entry_id)
+				VALUES (:id, :game, :pool, :bracket, :round, :slot, :third, :home, :away, :winner)
+				""").param("id", UUID.randomUUID()).param("game", gameId).param("pool", pool).param("bracket", bracket).param("round", round)
+			.param("slot", slot).param("third", thirdPlace).param("home", home).param("away", away).param("winner", winner).update();
 	}
 
 	private void insertHeat(UUID gameId, String stage, int number, List<UUID> entries) {
@@ -918,7 +1034,7 @@ public class EventPlayService {
 	 * and when and where, as far as that's known.
 	 */
 	private void tellFirstUp(UUID eventId, UUID gameId, UUID actorId, String what, java.util.Set<UUID> only) {
-		var detail = reader.detail(eventId, actorId);
+		var detail = actorId == null ? reader.detailForSystem(eventId) : reader.detail(eventId, actorId);
 		var game = detail.games().stream().filter(g -> g.id().equals(gameId)).findFirst().orElseThrow();
 		var accounts = accounts(detail, game);
 		var firstUp = new ArrayList<EventActivity.FirstUp>();

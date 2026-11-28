@@ -191,7 +191,8 @@ public class AdminDesk {
 	 * @param resultsTotal matches and heats drawn
 	 */
 	public record EventRow(UUID id, String name, String organisation, String country, LocalDate startsOn, LocalDate endsOn, String status,
-			boolean live, long people, long guests, long games, long resultsIn, long resultsTotal, String publicSlug, Instant createdAt) {
+			boolean live, long people, long guests, long games, long resultsIn, long resultsTotal, String publicSlug, Instant createdAt,
+			boolean listedInDirectory, boolean featured) {
 	}
 
 	/** One event, with who runs it (to call on the day) and how each of its games is getting on. */
@@ -487,7 +488,7 @@ public class AdminDesk {
 			       + (SELECT count(*) FROM event_heats h JOIN event_games g ON g.id = h.game_id WHERE g.event_id = e.id AND h.recorded_at IS NOT NULL) AS results_in,
 			       (SELECT count(*) FROM event_matches m JOIN event_games g ON g.id = m.game_id WHERE g.event_id = e.id)
 			       + (SELECT count(*) FROM event_heats h JOIN event_games g ON g.id = h.game_id WHERE g.event_id = e.id) AS results_total,
-			       e.public_slug, e.created_at
+			       e.public_slug, e.created_at, e.listed_in_directory, e.featured
 			FROM events e JOIN organisations o ON o.id = e.organisation_id
 			""";
 
@@ -541,6 +542,33 @@ public class AdminDesk {
 				ORDER BY g.name
 				""").param("id", eventId).query(EventGame.class).list();
 		return new EventDetail(row, organisers, games);
+	}
+
+	/** Toggles Featured ("Fokus") visibility for an event in the public directory. */
+	@Transactional
+	public void setEventFeatured(UUID by, UUID eventId, boolean featured) {
+		staff.require(by);
+		var updated = jdbc.sql("""
+				UPDATE events SET featured = :featured, featured_at = :at, updated_at = :now WHERE id = :id
+				""").param("featured", featured).param("at", featured ? clock.instant().atOffset(ZoneOffset.UTC) : null)
+			.param("now", clock.instant().atOffset(ZoneOffset.UTC)).param("id", eventId).update();
+		if (updated == 0) {
+			throw BusinessException.notFound("That event isn’t there any more.");
+		}
+		happened.record(featured ? "admin.featured-event" : "admin.unfeatured-event", "event", eventId, by, Map.of());
+	}
+
+	/** Removes an event from the public directory (moderation). */
+	@Transactional
+	public void unlistEvent(UUID by, UUID eventId) {
+		staff.require(by);
+		var updated = jdbc.sql("""
+				UPDATE events SET listed_in_directory = false, featured = false, featured_at = NULL, updated_at = :now WHERE id = :id
+				""").param("now", clock.instant().atOffset(ZoneOffset.UTC)).param("id", eventId).update();
+		if (updated == 0) {
+			throw BusinessException.notFound("That event isn’t there any more.");
+		}
+		happened.record("admin.unlisted-event", "event", eventId, by, Map.of());
 	}
 
 	/** Which games, and in what order: newest made (where spam shows), coming up, been played, or called off. */

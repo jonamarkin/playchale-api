@@ -145,6 +145,23 @@ class AdminController {
 		return desk.event(me.id(), id);
 	}
 
+	record FeaturedRequest(Boolean featured) {
+	}
+
+	/** admin.event-featured: toggle Featured ("Fokus") visibility in the public event directory. */
+	@PutMapping("/events/{id}/featured")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	void setEventFeatured(CurrentUser me, @PathVariable UUID id, @RequestBody FeaturedRequest request) {
+		desk.setEventFeatured(me.id(), id, Boolean.TRUE.equals(request.featured()));
+	}
+
+	/** admin.event-unlist: remove an event from the public directory (moderation). */
+	@DeleteMapping("/events/{id}/directory")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	void unlistEvent(CurrentUser me, @PathVariable UUID id) {
+		desk.unlistEvent(me.id(), id);
+	}
+
 	/** admin.games: newest made, upcoming, played or called off, found by title, place or host. */
 	@GetMapping("/games")
 	List<AdminDesk.GameRow> games(CurrentUser me, @RequestParam(defaultValue = "new") String when,
