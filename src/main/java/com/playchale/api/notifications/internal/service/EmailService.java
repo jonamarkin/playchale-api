@@ -124,11 +124,15 @@ public class EmailService {
 	/** Whether a service email of this kind may go out, and where to. Null when it may not. */
 	@Transactional(readOnly = true)
 	public String addressFor(UUID userId, String notificationKind) {
+		var address = addressOf(users.find(userId).orElse(null));
+		if (address == null) {
+			return null;
+		}
 		var category = EmailCategories.of(notificationKind);
 		if (category != null && preferences.findById(userId).map(p -> p.getMuted().contains(category)).orElse(false)) {
 			return null;
 		}
-		return addressOf(users.find(userId).orElse(null));
+		return address;
 	}
 
 	/** Everyone who agreed to email about PlayChale itself. */

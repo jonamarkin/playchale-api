@@ -48,13 +48,6 @@ class EmailDispatch {
 
 	@TransactionalEventListener(fallbackExecution = true)
 	void on(NotificationSaved saved) {
-		if (!shouldEmail(saved.kind()) || sender.getIfAvailable() == null) {
-			return;
-		}
-		queue.submit(() -> deliver(saved));
-	}
-
-	void deliver(NotificationSaved saved) {
 		var post = sender.getIfAvailable();
 		if (post == null || !shouldEmail(saved.kind())) {
 			return;
@@ -63,8 +56,13 @@ class EmailDispatch {
 		if (!BulkEmailProperties.deliverable(address)) {
 			return;
 		}
+		var mail = message(address, saved);
+		queue.submit(() -> send(post, mail, saved));
+	}
+
+	private void send(EmailSender post, Email mail, NotificationSaved saved) {
 		try {
-			post.send(message(address, saved));
+			post.send(mail);
 		}
 		catch (RuntimeException failed) {
 			log.warn("Couldn’t email notification {} ({}) to user {}: {}", saved.id(), saved.kind(), saved.userId(), failed.toString());

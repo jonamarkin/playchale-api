@@ -83,18 +83,18 @@ class GameTexts {
 	}
 
 	private void sendLater(GameEvents.GameInfo game, List<UUID> userIds, List<String> guestPhones, String message) {
-		if (!enabled || sms.getIfAvailable() == null) {
-			return;
-		}
-		queue.submit(() -> deliver(game.gameId(), userIds, guestPhones, message));
-	}
-
-	void deliver(UUID gameId, List<UUID> userIds, List<String> guestPhones, String message) {
 		var sender = sms.getIfAvailable();
 		if (!enabled || sender == null) {
 			return;
 		}
 		var numbers = collectNumbers(userIds, guestPhones);
+		if (numbers.isEmpty()) {
+			return;
+		}
+		queue.submit(() -> send(sender, game.gameId(), numbers, message));
+	}
+
+	private void send(SmsSender sender, UUID gameId, Set<String> numbers, String message) {
 		for (var phone : numbers) {
 			try {
 				sender.send(phone, message);
