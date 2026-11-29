@@ -710,6 +710,15 @@ public class GameService {
 		return views.of(game, host);
 	}
 
+	/** games.unmarkPaidCash: host undoes an off-app payment marked by mistake. */
+	@Transactional
+	public GameResponse unmarkPaidCash(UUID gameId, String playerKey, UUID host) {
+		var game = hosted(gameId, host);
+		var spot = game.spotByKey(playerKey).orElseThrow(() -> BusinessException.notFound("That player isn’t in this game."));
+		game.unmarkPaidCash(spot);
+		return views.of(game, host);
+	}
+
 	/**
 	 * games.markAttendance: host only, once the game has been played. {@code playerKey} is a player's
 	 * ID or "guest:&lt;token&gt;". Marking it again corrects it.

@@ -25,3 +25,6 @@ playchale:
   # A hosted checkout (Paystack) sends the payer back to the web app here.
   payments:
     web-app-url: http://localhost:3000
+  # Disable short public/board read cache in dev & tests so mutations are visible immediately.
+  events:
+    public-cache-ms: 0

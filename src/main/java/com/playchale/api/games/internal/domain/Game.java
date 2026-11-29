@@ -707,6 +707,10 @@ public class Game extends AuditableEntity {
 		spot.paidInCash();
 	}
 
+	public void unmarkPaidCash(Participant spot) {
+		spot.unmarkPaidCash();
+	}
+
 	/**
 	 * The host saying who turned up, once the game has been played. Marking it again corrects it,
 	 * because hosts get it wrong and a record nobody can fix is worse than no record.

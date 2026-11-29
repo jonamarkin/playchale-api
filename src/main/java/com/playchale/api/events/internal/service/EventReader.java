@@ -36,12 +36,23 @@ class EventReader {
 
 	private final EventStandings standings;
 
-	EventReader(JdbcClient jdbc, OrganisationAccess organisations, UserDirectory users, EventAccess access, EventStandings standings) {
+	private final long publicCacheMs;
+
+	private record Cached<T>(T value, long expiresAtMs) {
+	}
+
+	private final java.util.concurrent.ConcurrentHashMap<String, Cached<EventViews.Detail>> publicCache = new java.util.concurrent.ConcurrentHashMap<>();
+
+	private final java.util.concurrent.ConcurrentHashMap<String, Cached<EventViews.Board>> boardCache = new java.util.concurrent.ConcurrentHashMap<>();
+
+	EventReader(JdbcClient jdbc, OrganisationAccess organisations, UserDirectory users, EventAccess access, EventStandings standings,
+			@org.springframework.beans.factory.annotation.Value("${playchale.events.public-cache-ms:5000}") long publicCacheMs) {
 		this.jdbc = jdbc;
 		this.organisations = organisations;
 		this.users = users;
 		this.access = access;
 		this.standings = standings;
+		this.publicCacheMs = publicCacheMs;
 	}
 
 	@Transactional(readOnly = true)
@@ -97,7 +108,15 @@ class EventReader {
 	 */
 	@Transactional(readOnly = true)
 	EventViews.Board board(String token) {
-		var eventId = jdbc.sql("SELECT id FROM events WHERE board_token = :token").param("token", token == null ? "" : token.strip())
+		var key = token == null ? "" : token.strip();
+		var nowMs = System.currentTimeMillis();
+		if (publicCacheMs > 0) {
+			var hit = boardCache.get(key);
+			if (hit != null && hit.expiresAtMs() > nowMs) {
+				return hit.value();
+			}
+		}
+		var eventId = jdbc.sql("SELECT id FROM events WHERE board_token = :token").param("token", key)
 			.query(UUID.class).optional()
 			.orElseThrow(() -> BusinessException.notFound("That board link doesn’t work any more. Ask the organisers for the new one."));
 		var detail = build(access.event(eventId), null, null);
@@ -138,9 +157,16 @@ class EventReader {
 		// The board shows today's latest word from the organisers; yesterday's has had its moment.
 		var announcement = announcements(eventId, 1).stream().filter(a -> a.postedAt().isAfter(java.time.Instant.now().minus(java.time.Duration.ofHours(12))))
 			.findFirst().orElse(null);
-		return new EventViews.Board(info.name(), info.timezone(), detail.organisation(), info.startsOn(), info.endsOn(), info.venue(), info.status(),
+		var result = new EventViews.Board(info.name(), info.timezone(), detail.organisation(), info.startsOn(), info.endsOn(), info.venue(), info.status(),
 				detail.groups(), info.hideStandings() ? List.of() : detail.table(), boardGames, latest.stream().limit(8).toList(), java.time.Instant.now(), announcement, detail.sponsors(),
 				info.publicPath(), info.hideStandings(), info.streamUrl());
+		if (publicCacheMs > 0) {
+			if (boardCache.size() > 500) {
+				boardCache.clear();
+			}
+			boardCache.put(key, new Cached<>(result, nowMs + publicCacheMs));
+		}
+		return result;
 	}
 
 	/**
@@ -150,8 +176,16 @@ class EventReader {
 	 */
 	@Transactional(readOnly = true)
 	EventViews.Detail publicView(String slug) {
+		var key = slug == null ? "" : slug.strip().toLowerCase(java.util.Locale.ROOT);
+		var nowMs = System.currentTimeMillis();
+		if (publicCacheMs > 0) {
+			var hit = publicCache.get(key);
+			if (hit != null && hit.expiresAtMs() > nowMs) {
+				return hit.value();
+			}
+		}
 		var eventId = jdbc.sql("SELECT id FROM events WHERE public_slug = :slug")
-			.param("slug", slug == null ? "" : slug.strip().toLowerCase(java.util.Locale.ROOT)).query(UUID.class).optional()
+			.param("slug", key).query(UUID.class).optional()
 			.orElseThrow(() -> BusinessException.notFound("This page isn’t public any more. Ask the organisers for the link."));
 		var detail = build(access.event(eventId), null, null);
 		var info = detail.event();
@@ -163,8 +197,15 @@ class EventReader {
 			.map(EventViews.Game::forPublic)
 			.map(g -> applyYouthSafe(g, info.hideStandings(), info.maskPublicNames(), groupNames))
 			.toList();
-		return new EventViews.Detail(info.forPublic(), detail.organisation(), null, detail.groups(), List.of(),
+		var result = new EventViews.Detail(info.forPublic(), detail.organisation(), null, detail.groups(), List.of(),
 				publicGames, info.hideStandings() ? List.of() : detail.table(), null, latest, detail.sponsors());
+		if (publicCacheMs > 0) {
+			if (publicCache.size() > 500) {
+				publicCache.clear();
+			}
+			publicCache.put(key, new Cached<>(result, nowMs + publicCacheMs));
+		}
+		return result;
 	}
 
 	/** Masks individual names and/or hides competitive standings on public pages & projector boards when Youth-Safe toggles are on. */

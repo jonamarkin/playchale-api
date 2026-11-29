@@ -127,6 +127,15 @@ public class Participant {
 		paidVia = PAID_IN_CASH;
 	}
 
+	/** Undoes an off-app payment marked by hand (never an in-app gateway payment). */
+	void unmarkPaidCash() {
+		if (!PAID_IN_CASH.equals(paidVia)) {
+			throw com.playchale.api.shared.error.BusinessException.conflict("Only a payment marked by hand can be undone here.");
+		}
+		paid = false;
+		paidVia = null;
+	}
+
 	/** The game became free (nothing to pay) or started costing (a share to pay). Someone who really paid stays paid. */
 	void costs(boolean free) {
 		if (paidVia == null) {

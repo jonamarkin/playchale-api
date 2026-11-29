@@ -268,6 +268,13 @@ class GameController {
 		return games.markPaidCash(id, player, me.id());
 	}
 
+	/** games.unmarkPaidCash */
+	@DeleteMapping("/games/{id}/players/{player}/cash")
+	@GuestHostsAllowed
+	GameResponse unmarkPaidCash(CurrentUser me, @PathVariable UUID id, @PathVariable String player) {
+		return games.unmarkPaidCash(id, player, me.id());
+	}
+
 	/** games.messages */
 	@GetMapping("/games/{id}/messages")
 	@GuestHostsAllowed
