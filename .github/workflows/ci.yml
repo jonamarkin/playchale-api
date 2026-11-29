@@ -39,7 +39,14 @@ jobs:
           cache: maven
       - name: Tests
         run: |
-          for i in 1 2 3; do ./mvnw --version && break || sleep 5; done
+          for i in 1 2 3; do
+            if MVNW_VERBOSE=true ./mvnw --version; then break; fi
+            if [ "$i" = 3 ]; then
+              export MVNW_REPOURL=https://maven-central.storage-download.googleapis.com/maven2
+            else
+              sleep 5
+            fi
+          done
           ./mvnw -B verify
         env:
           # Testcontainers' clean-up container (Ryuk) comes from Docker Hub, whose anonymous pulls
