@@ -36,6 +36,7 @@ class GuestHostEndpointsTest {
 		assertThat(allowed).containsExactly(
 				"DELETE /games/{id}/messages/{messageId}",
 				"DELETE /games/{id}/players/{player}",
+				"DELETE /games/{id}/players/{player}/cash",
 				"DELETE /me",
 				"GET /auth/session",
 				"GET /games/{id}",
