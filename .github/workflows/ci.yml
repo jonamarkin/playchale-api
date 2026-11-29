@@ -38,7 +38,9 @@ jobs:
           java-version: 21
           cache: maven
       - name: Tests
-        run: ./mvnw -B verify
+        run: |
+          for i in 1 2 3; do ./mvnw --version && break || sleep 5; done
+          ./mvnw -B verify
         env:
           # Testcontainers' clean-up container (Ryuk) comes from Docker Hub, whose anonymous pulls
           # CI's shared machines run out of. The runner is thrown away after the job, so there's
