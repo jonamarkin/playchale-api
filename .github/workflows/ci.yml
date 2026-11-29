@@ -37,10 +37,28 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: maven
+      # The wrapper's own copy of Maven, kept between runs: Maven Central sometimes refuses CI's shared
+      # machines for a few minutes, and then the wrapper can't fetch Maven and nothing runs at all.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
       - name: Tests
         run: |
-          for i in 1 2 3; do ./mvnw --version && break || sleep 5; done
-          ./mvnw -B verify
+          # The wrapper's Maven, retried with longer waits; if Maven Central still won't serve it, the
+          # Maven already on the runner (same 3.9 line) runs the build instead.
+          mvn=""
+          for wait in 10 30 60; do
+            if ./mvnw --version; then mvn=./mvnw; break; fi
+            echo "Couldn't fetch Maven; trying again in ${wait}s."
+            sleep "$wait"
+          done
+          if [ -z "$mvn" ]; then
+            echo "::warning::Maven Central wouldn't serve the wrapper's Maven, so the runner's own Maven is used."
+            mvn=mvn
+            $mvn --version
+          fi
+          $mvn -B verify
         env:
           # Testcontainers' clean-up container (Ryuk) comes from Docker Hub, whose anonymous pulls
           # CI's shared machines run out of. The runner is thrown away after the job, so there's
