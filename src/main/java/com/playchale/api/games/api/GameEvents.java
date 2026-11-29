@@ -29,8 +29,9 @@ public final class GameEvents {
 	 * @param from        the kick-off before the move ({@code game.startsAt()} is the new one)
 	 * @param fromPitch   the pitch before the move
 	 * @param playerIds   everyone in the game, host included
+	 * @param guestPhones guest participants' phone numbers (E.164) so urgent moves can reach them by text
 	 */
-	public record GameMoved(GameInfo game, Instant from, String fromPitch, String pitchName, List<UUID> playerIds) {
+	public record GameMoved(GameInfo game, Instant from, String fromPitch, String pitchName, List<UUID> playerIds, List<String> guestPhones) {
 	}
 
 	/**
@@ -41,9 +42,10 @@ public final class GameEvents {
 	 * @param money         what each player pays changed, to {@code share} (0: free)
 	 * @param playerIds     everyone in it with an account, but the host
 	 * @param venueOwnerId  the partner venue's owner when its booked pitch moved to the new time, else null
+	 * @param guestPhones   guest participants' phone numbers (E.164)
 	 */
 	public record GameChanged(GameInfo game, boolean time, boolean place, boolean money, long share, List<UUID> playerIds, UUID venueId,
-			UUID venueOwnerId, String pitchName) {
+			UUID venueOwnerId, String pitchName, List<String> guestPhones) {
 	}
 
 	/** A game was created on a partner venue's pitch. */
@@ -87,9 +89,10 @@ public final class GameEvents {
 	 * The host called the game off.
 	 *
 	 * @param venueOwnerId set when a partner venue's pitch was released
+	 * @param guestPhones  guest participants' phone numbers (E.164)
 	 */
 	public record GameCalledOff(GameInfo game, List<UUID> playerIds, String reason, UUID venueId, UUID venueOwnerId,
-			String pitchName) {
+			String pitchName, List<String> guestPhones) {
 	}
 
 	/**
@@ -97,9 +100,10 @@ public final class GameEvents {
 	 *
 	 * @param peopleIds     the host and every player with an account
 	 * @param venueOwnerId  set when a partner venue's pitch was released
+	 * @param guestPhones   guest participants' phone numbers (E.164)
 	 */
 	public record GameTakenDown(GameInfo game, List<UUID> peopleIds, String reason, UUID venueId, UUID venueOwnerId, String pitchName,
-			UUID staffId) {
+			UUID staffId, List<String> guestPhones) {
 	}
 
 	/**

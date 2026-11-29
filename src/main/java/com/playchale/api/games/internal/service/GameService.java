@@ -358,7 +358,7 @@ public class GameService {
 			.filter(id -> id != null && !id.equals(host))
 			.toList();
 		events.publishEvent(new GameEvents.GameCalledOff(info(game), players, game.getCancelReason(), game.getVenueId(), venueOwner,
-				game.getPitchName()));
+				game.getPitchName(), guestPhones(game)));
 		return views.of(game, host);
 	}
 
@@ -392,7 +392,7 @@ public class GameService {
 		people.add(game.getHostId());
 		game.getParticipants().stream().map(Participant::getUserId).filter(Objects::nonNull).forEach(people::add);
 		events.publishEvent(new GameEvents.GameTakenDown(info(game), List.copyOf(people), game.getCancelReason(), game.getVenueId(), venueOwner,
-				game.getPitchName(), staffId));
+				game.getPitchName(), staffId, guestPhones(game)));
 	}
 
 	/**
@@ -467,7 +467,7 @@ public class GameService {
 		if (changed.time() || changed.money() || place) {
 			var players = game.getParticipants().stream().map(Participant::getUserId).filter(id -> id != null && !id.equals(host)).toList();
 			events.publishEvent(new GameEvents.GameChanged(info(game), changed.time(), place, changed.money(), game.share(), players,
-					game.getVenueId(), venueOwner, game.getPitchName()));
+					game.getVenueId(), venueOwner, game.getPitchName(), guestPhones(game)));
 		}
 		return views.of(game, host);
 	}
@@ -939,7 +939,12 @@ public class GameService {
 		var fromPitch = game.getPitchName();
 		game.movedByVenue(e.pitchId(), e.pitchName(), e.startsAt(), clock.instant());
 		var players = game.getParticipants().stream().map(Participant::getUserId).filter(Objects::nonNull).toList();
-		events.publishEvent(new GameEvents.GameMoved(info(game), from, fromPitch, e.pitchName(), players));
+		events.publishEvent(new GameEvents.GameMoved(info(game), from, fromPitch, e.pitchName(), players, guestPhones(game)));
+	}
+
+	private static List<String> guestPhones(Game game) {
+		return game.getParticipants().stream().filter(Participant::isGuest).map(Participant::getGuestPhone).filter(Objects::nonNull).distinct()
+			.toList();
 	}
 
 	static GameEvents.GameInfo info(Game game) {
