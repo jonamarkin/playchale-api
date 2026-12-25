@@ -29,10 +29,10 @@ public record CompetitionResponse(UUID id, String name, String sport, String for
 	/**
 	 * A team in the league with its squad, as the web app's TeamView. {@code joinToken} is "" for
 	 * anyone but the captain and the organiser; {@code status} is "invited" while its captain hasn't
-	 * accepted (left out once it's in).
+	 * accepted (left out once it's in). {@code logoVersion} is when its crest last changed, or null if it has none.
 	 */
 	public record TeamView(UUID id, UUID competitionId, String name, UUID captainId, List<UUID> playerIds, String tint, String joinToken,
-			Instant createdAt, List<UserSummary> players, UserSummary captain, String status, List<RosterName> roster) {
+			Instant createdAt, List<UserSummary> players, UserSummary captain, String status, List<RosterName> roster, Long logoVersion) {
 	}
 
 	/**

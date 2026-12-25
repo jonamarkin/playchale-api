@@ -104,7 +104,7 @@ class CompetitionViews {
 				.toList();
 			return new CompetitionResponse.TeamView(t.id(), c.getId(), t.name(), t.captainId(), e.playerIds(), t.tint(), token(t, c, viewer),
 					t.createdAt(), e.playerIds().stream().map(people::get).filter(u -> u != null).map(u -> u.as(viewer)).toList(),
-					shown(people.get(t.captainId()), viewer), e.isInvited() ? Entry.INVITED : null, roster);
+					shown(people.get(t.captainId()), viewer), e.isInvited() ? Entry.INVITED : null, roster, t.logoVersion());
 		}).toList();
 
 		// Two players level on goals, assists and games are separated by name, so the chart reads the
@@ -293,7 +293,7 @@ class CompetitionViews {
 	}
 
 	FixtureTeams.TeamCard card(TeamCard t, Entry e, Competition c, UUID viewer) {
-		return new FixtureTeams.TeamCard(t.id(), c.getId(), t.name(), t.captainId(), e.playerIds(), t.tint(), token(t, c, viewer), t.createdAt());
+		return new FixtureTeams.TeamCard(t.id(), c.getId(), t.name(), t.captainId(), e.playerIds(), t.tint(), token(t, c, viewer), t.createdAt(), t.logoVersion());
 	}
 
 	private String token(TeamCard t, Competition c, UUID viewer) {
@@ -317,7 +317,7 @@ class CompetitionViews {
 				continue;
 			}
 			var squad = squads.getOrDefault(teamId, List.of());
-			out.put(teamId, new FixtureTeams.TeamCard(t.id(), competitionId, t.name(), t.captainId(), squad, t.tint(), "", t.createdAt()));
+			out.put(teamId, new FixtureTeams.TeamCard(t.id(), competitionId, t.name(), t.captainId(), squad, t.tint(), "", t.createdAt(), t.logoVersion()));
 		}
 		return out;
 	}

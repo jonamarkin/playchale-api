@@ -2,6 +2,7 @@ package com.playchale.api.users.internal.domain;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -251,6 +252,48 @@ public class User extends AuditableEntity {
 		}
 		roles.clear();
 		roles.addAll(next);
+	}
+
+	/** Image types a photo may be, and what each one's first bytes look like (as a team's crest). */
+	private static final Map<String, byte[]> PHOTO_TYPES = Map.of(
+			"image/webp", new byte[] { 'R', 'I', 'F', 'F' },
+			"image/png", new byte[] { (byte) 0x89, 'P', 'N', 'G' },
+			"image/jpeg", new byte[] { (byte) 0xff, (byte) 0xd8, (byte) 0xff });
+
+	/** A photo is squared and shrunk on the phone first, so anything this big is a mistake or an attack. */
+	public static final int MAX_PHOTO_BYTES = 128 * 1024;
+
+	/**
+	 * Checks a photo they're putting up: the bytes have to be an image of the type they claim, so a
+	 * file renamed to .png can't be served back to someone's browser as one. Returns the type to
+	 * store it as. Storing the bytes is the caller's; {@link #wearPhoto} then points at them.
+	 */
+	public static String checkPhoto(byte[] image, String contentType) {
+		var type = contentType == null ? "" : contentType.split(";")[0].strip().toLowerCase(Locale.ROOT);
+		var magic = PHOTO_TYPES.get(type);
+		if (magic == null) {
+			throw BusinessException.invalid("A photo has to be a PNG, JPEG or WebP image.");
+		}
+		if (image == null || image.length == 0) {
+			throw BusinessException.invalid("That file is empty.");
+		}
+		if (image.length > MAX_PHOTO_BYTES) {
+			throw BusinessException.invalid("That photo is too big. Pick one under %d KB.".formatted(MAX_PHOTO_BYTES / 1024));
+		}
+		if (image.length < magic.length || !Arrays.equals(Arrays.copyOf(image, magic.length), magic)) {
+			throw BusinessException.invalid("That file isn’t the image it claims to be.");
+		}
+		return type;
+	}
+
+	/** Their photo, at the address it's served from (a new address each time it changes). */
+	public void wearPhoto(String url) {
+		this.avatarUrl = url;
+	}
+
+	/** No photo: their face, or their initials, again. */
+	public void dropPhoto() {
+		this.avatarUrl = null;
 	}
 
 	/** The face shown when they have no photo, picked with Shuffle. Blank goes back to the one from their id. */

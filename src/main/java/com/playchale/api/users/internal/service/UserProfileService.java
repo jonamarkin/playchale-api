@@ -33,12 +33,16 @@ public class UserProfileService {
 
 	private final Handles handles;
 
-	UserProfileService(UserRepository users, List<AccountHolds> holds, ApplicationEventPublisher events, Clock clock, Handles handles) {
+	private final PlayerPhotoService photos;
+
+	UserProfileService(UserRepository users, List<AccountHolds> holds, ApplicationEventPublisher events, Clock clock, Handles handles,
+			PlayerPhotoService photos) {
 		this.users = users;
 		this.holds = holds;
 		this.events = events;
 		this.clock = clock;
 		this.handles = handles;
+		this.photos = photos;
 	}
 
 	/**
@@ -56,6 +60,7 @@ public class UserProfileService {
 		}
 		var deleted = new AccountDeleted(userId, user.getPhone(), user.getSignInEmail());
 		user.delete(clock.instant());
+		photos.forget(userId);
 		users.saveAndFlush(user);
 		events.publishEvent(deleted);
 	}

@@ -12,9 +12,13 @@ import java.util.UUID;
  */
 public interface FixtureTeams {
 
-	/** A team as the web app's Team type. Its squad link is never shown with a fixture. */
+	/**
+	 * A team as the web app's Team type. Its squad link is never shown with a fixture.
+	 *
+	 * @param logoVersion when its crest last changed, or null if it has none (the apps put it in the crest's URL)
+	 */
 	record TeamCard(UUID id, UUID competitionId, String name, UUID captainId, List<UUID> playerIds, String tint, String joinToken,
-			Instant createdAt) {
+			Instant createdAt, Long logoVersion) {
 	}
 
 	/** The teams of one league's fixtures, each with its squad in that league (a team can be in several). */
